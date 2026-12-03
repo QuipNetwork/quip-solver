@@ -138,58 +138,176 @@ fn secret_uri_error_kind(error: &SecretStringError) -> &'static str {
     }
 }
 
+/// The form a `signer_key` value takes, decided from its syntax alone.
+///
+/// The form is fixed before any key loads, so a value that names a missing
+/// file or a malformed seed fails as that form. It never falls through to the
+/// secret-URI parser, which substitutes the public `DEV_PHRASE` for an absent
+/// phrase and would turn `""` or `/data/keystore.json` into a dev account.
+enum SignerSource<'a> {
+    /// A keystore JSON file that holds `master_seed_hex`.
+    Keystore(&'a std::path::Path),
+    /// A raw 32-byte seed given as hex.
+    HexSeed([u8; 32]),
+    /// A substrate secret URI: a BIP39 phrase, or a `//Dev` path.
+    SecretUri(&'a str),
+}
+
+/// Whether `signer_key` names a file rather than a secret URI.
+///
+/// A `//` prefix is a hard derivation path, so only a single leading `/`
+/// reads as an absolute path. A soft-derived dev URI such as `/foo` is legal
+/// substrate syntax, but it always derives from the public `DEV_PHRASE`, so
+/// reading it as a path loses nothing.
+fn names_a_file(signer_key: &str) -> bool {
+    std::path::Path::new(signer_key).exists()
+        || (signer_key.starts_with('/') && !signer_key.starts_with("//"))
+        || signer_key.starts_with("./")
+        || signer_key.starts_with("../")
+        || signer_key.starts_with('~')
+        || signer_key.contains('\\')
+        || std::path::Path::new(signer_key)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+}
+
+/// A 32-byte seed from hex digits, refusing the all-zero seed.
+fn seed_from_hex(hex: &str, what: &str) -> Result<[u8; 32], String> {
+    let bytes = hex_decode(hex).map_err(|_| format!("{what} is not valid hex"))?;
+    let seed: [u8; 32] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| format!("{what} must be 32 bytes, got {}", bytes.len()))?;
+    if seed == [0u8; 32] {
+        return Err(format!("{what} is all zeros"));
+    }
+    Ok(seed)
+}
+
+fn classify_signer_key(signer_key: &str) -> Result<SignerSource<'_>, String> {
+    if signer_key.trim().is_empty() {
+        return Err(
+            "signer_key is empty; set it to a keystore path, a 32-byte hex \
+                    seed, or a BIP39 mnemonic"
+                .to_string(),
+        );
+    }
+    if names_a_file(signer_key) {
+        return Ok(SignerSource::Keystore(std::path::Path::new(signer_key)));
+    }
+    // A hex string is also a legal secret URI and would derive a different
+    // key through the phrase path, so hex is decided first. A `0x` value that
+    // carries a derivation path (`0x…//hard`) is a secret URI.
+    let (prefixed, hex_body) = match signer_key.strip_prefix("0x") {
+        Some(body) => (true, body),
+        None => (false, signer_key),
+    };
+    let all_hex = !hex_body.is_empty() && hex_body.chars().all(|c| c.is_ascii_hexdigit());
+    if all_hex && (prefixed || hex_body.len() == 64) {
+        return seed_from_hex(hex_body, "the hex seed").map(SignerSource::HexSeed);
+    }
+    Ok(SignerSource::SecretUri(signer_key))
+}
+
+fn load_keystore(path: &std::path::Path) -> Result<[u8; 32], String> {
+    if !path.exists() {
+        return Err(format!(
+            "keystore file {} does not exist; run `quip-coordinator keygen --out {}` \
+             or point signer_key at an existing keystore",
+            path.display(),
+            path.display()
+        ));
+    }
+    if !path.is_file() {
+        return Err(format!("keystore path {} is not a file", path.display()));
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read keystore {}: {e}", path.display()))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("keystore json: {e}"))?;
+    let seed_hex = v
+        .get("master_seed_hex")
+        .and_then(|x| x.as_str())
+        .ok_or_else(|| "keystore missing master_seed_hex".to_string())?;
+    seed_from_hex(seed_hex, "the keystore master_seed")
+}
+
 /// Load a hybrid pair from signer material.
 ///
-/// Accepted forms:
-/// - a Python-compatible keystore JSON path
-/// - a 32-byte hex seed, with or without the `0x` prefix
-/// - a `//DevUri` string such as `//Alice`
-/// - any substrate secret URI, including a bare BIP39 mnemonic
+/// The form is decided from the syntax first, then the value must load as
+/// that form:
+/// - a keystore JSON path: an existing path, or any value that looks like
+///   one (`/abs`, `./rel`, `~`, `*.json`). The file must exist and hold a
+///   32-byte `master_seed_hex`.
+/// - a 32-byte hex seed: 64 hex digits, or `0x` and hex digits.
+/// - a substrate secret URI: a BIP39 mnemonic with an optional derivation
+///   path and password, or a `//DevUri` such as `//Alice`.
+///
+/// An empty value and the all-zero seed are refused. This loader accepts the
+/// public dev keys; [`is_public_dev_signer`] identifies them for callers that
+/// must refuse them.
 ///
 /// # Errors
-/// Returns an error when the path cannot be read or parsed, the keystore seed
-/// is not 32 bytes, or the secret URI fails to derive a pair.
+/// Returns an error when the value is empty, names a keystore that cannot be
+/// read or parsed, holds a seed that is not 32 nonzero bytes, or is a secret
+/// URI that fails to derive a pair.
 /// The error text never contains the key material.
 /// Secret URI errors name only a fixed error kind and omit parser payloads.
 pub fn load_hybrid_pair(signer_key: &str) -> Result<HybridPair, String> {
-    let path = std::path::Path::new(signer_key);
-    if path.exists() {
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let v: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| format!("keystore json: {e}"))?;
-        let seed_hex = v
-            .get("master_seed_hex")
-            .and_then(|x| x.as_str())
-            .ok_or_else(|| "keystore missing master_seed_hex".to_string())?;
-        let seed_bytes = hex_decode(seed_hex)?;
-        if seed_bytes.len() != 32 {
-            return Err(format!(
-                "master_seed must be 32 bytes, got {}",
-                seed_bytes.len()
-            ));
+    match classify_signer_key(signer_key)? {
+        SignerSource::Keystore(path) => {
+            load_keystore(path).map(|seed| HybridPair::from_seed(&seed))
         }
-        let mut seed = [0u8; 32];
-        seed.copy_from_slice(&seed_bytes);
-        return Ok(HybridPair::from_seed(&seed));
+        SignerSource::HexSeed(seed) => Ok(HybridPair::from_seed(&seed)),
+        SignerSource::SecretUri(uri) => HybridPair::from_string(uri, None).map_err(|error| {
+            let kind = secret_uri_error_kind(&error);
+            format!(
+                "signer_key is not an existing keystore file, a 32-byte hex seed, \
+                 or a valid secret URI: {kind}"
+            )
+        }),
     }
-    // A 32-byte hex seed, with or without the 0x prefix. Checked before the
-    // secret-URI branch because a bare hex string is also a legal URI and
-    // would derive a different key through the phrase path.
-    let hex_body = signer_key.strip_prefix("0x").unwrap_or(signer_key);
-    if hex_body.len() == 64 && hex_body.chars().all(|c| c.is_ascii_hexdigit()) {
-        let seed_bytes = hex_decode(hex_body)?;
-        let mut seed = [0u8; 32];
-        seed.copy_from_slice(&seed_bytes);
-        return Ok(HybridPair::from_seed(&seed));
+}
+
+/// The well-known substrate dev accounts.
+const DEV_ACCOUNT_URIS: [&str; 13] = [
+    "",
+    "//Alice",
+    "//Bob",
+    "//Charlie",
+    "//Dave",
+    "//Eve",
+    "//Ferdie",
+    "//Alice//stash",
+    "//Bob//stash",
+    "//Charlie//stash",
+    "//Dave//stash",
+    "//Eve//stash",
+    "//Ferdie//stash",
+];
+
+/// Whether this signer is a public dev key that anyone can reproduce.
+///
+/// True when `signer_key` is a secret URI built on the public `DEV_PHRASE`
+/// (`//Alice`, `//Anything`, the phrase itself, with any path or password),
+/// or when `pair` signs as one of the well-known dev accounts, which also
+/// catches a dev seed given as hex or in a keystore.
+#[must_use]
+pub fn is_public_dev_signer(signer_key: &str, pair: &HybridPair) -> bool {
+    use sp_core::crypto::{ExposeSecret as _, SecretUri, DEV_PHRASE};
+    use std::str::FromStr as _;
+
+    if let Ok(SignerSource::SecretUri(uri)) = classify_signer_key(signer_key) {
+        if let Ok(parsed) = SecretUri::from_str(uri) {
+            let words: Vec<&str> = parsed.phrase.expose_secret().split_whitespace().collect();
+            if words.join(" ") == DEV_PHRASE {
+                return true;
+            }
+        }
     }
-    // Any substrate secret URI: a dev path (//Alice), a BIP39 mnemonic, or a
-    // mnemonic with derivation and password (phrase//hard/soft///password).
-    HybridPair::from_string(signer_key, None).map_err(|error| {
-        let kind = secret_uri_error_kind(&error);
-        format!(
-            "signer_key is not an existing keystore file, a 32-byte hex seed, \
-             or a valid secret URI: {kind}"
-        )
+    let account = signer_account_bytes(pair);
+    DEV_ACCOUNT_URIS.iter().any(|uri| {
+        HybridPair::from_string(uri, None).is_ok_and(|dev| signer_account_bytes(&dev) == account)
     })
 }
 
@@ -481,6 +599,7 @@ pub fn extrinsic_hash(ext: &[u8]) -> [u8; 32] {
 mod tests {
     use super::*;
     use crate::chain::codec::scale_types::encode_submit_proof_call;
+    use crate::types::hex::hex_encode;
     use crate::types::proof::QuantumProof;
     use quip_transaction_crypto_core::{HYBRID_PUBLIC_LEN, HYBRID_SIGNATURE_LEN};
 
@@ -683,6 +802,94 @@ mod tests {
                 err.contains("keystore") && err.contains("secret URI"),
                 "{label}: error names the accepted forms: {err}"
             );
+        }
+    }
+
+    /// `load_hybrid_pair` for a value that must be refused.
+    fn refusal(signer_key: &str) -> String {
+        load_hybrid_pair(signer_key)
+            .err()
+            .unwrap_or_else(|| panic!("{signer_key:?} must be refused"))
+    }
+
+    #[test]
+    fn an_empty_signer_key_is_refused_not_read_as_the_dev_phrase() {
+        for key in ["", "   ", "\n"] {
+            assert!(refusal(key).contains("empty"), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_keystore_path_is_refused_not_read_as_a_dev_derivation() {
+        for key in [
+            "/nonexistent-quip-dir/keystore.json",
+            "/nonexistent-quip-dir/keystore",
+            "./nonexistent-quip-keystore",
+            "../nonexistent-quip-keystore",
+            "~/nonexistent-quip-keystore",
+            "nonexistent-quip-keystore.json",
+        ] {
+            assert!(refusal(key).contains("does not exist"), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_keystore_path_that_is_a_directory_is_refused() {
+        let dir = std::env::temp_dir();
+        assert!(refusal(dir.to_str().expect("utf-8 path")).contains("not a file"));
+    }
+
+    #[test]
+    fn an_all_zero_seed_is_refused_as_hex_and_in_a_keystore() {
+        let zeros = "00".repeat(32);
+        assert!(refusal(&zeros).contains("all zeros"));
+        assert!(refusal(&format!("0x{zeros}")).contains("all zeros"));
+
+        let path = std::env::temp_dir().join(format!("quip-ks-zero-{}.json", std::process::id()));
+        std::fs::write(&path, format!(r#"{{"master_seed_hex":"{zeros}"}}"#))
+            .expect("write keystore");
+        let err = refusal(path.to_str().expect("utf-8 path"));
+        let _ = std::fs::remove_file(&path);
+        assert!(err.contains("all zeros"), "{err}");
+    }
+
+    #[test]
+    fn a_short_prefixed_hex_seed_is_refused_as_a_seed() {
+        assert!(refusal("0xabcdef").contains("32 bytes"));
+    }
+
+    #[test]
+    fn the_public_dev_keys_are_identified_in_every_form() {
+        use sp_core::crypto::DEV_PHRASE;
+        let (_, alice_seed) =
+            HybridPair::from_string_with_seed("//Alice", None).expect("dev URI derives");
+        let alice_seed = alice_seed.expect("a dev URI has a seed");
+        let prefixed = hex_encode(AsRef::<[u8]>::as_ref(&alice_seed));
+        let alice_hex = prefixed.trim_start_matches("0x").to_string();
+        for key in [
+            "//Alice".to_string(),
+            "//Ferdie//stash".to_string(),
+            "//SomeOperator".to_string(),
+            "///password".to_string(),
+            DEV_PHRASE.to_string(),
+            format!("{DEV_PHRASE}//Alice"),
+            format!("{DEV_PHRASE}//x///pw"),
+            alice_hex,
+            prefixed,
+        ] {
+            let pair = load_hybrid_pair(&key).unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert!(is_public_dev_signer(&key, &pair), "{key} is a dev key");
+        }
+    }
+
+    #[test]
+    fn a_private_key_is_not_a_dev_key() {
+        let (_, phrase, _) = HybridPair::generate_with_phrase(None);
+        let prefixed = hex_encode(&[0x5a; 32]);
+        let bare = prefixed.trim_start_matches("0x").to_string();
+        for key in [phrase.clone(), format!("{phrase}//miner"), prefixed, bare] {
+            let pair = load_hybrid_pair(&key).expect("private key loads");
+            assert!(!is_public_dev_signer(&key, &pair));
         }
     }
 

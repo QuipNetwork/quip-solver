@@ -777,7 +777,10 @@ a hard kill after the grace period (`grace_ms`).
 `parse_config` (`config/mod.rs`) turns `config.toml` into a `CoordinatorConfig`:
 the `[miner]` section gives `validators`, `signer_key`, the required
 descriptor keys (`public_host`, `public_port`), and the optional keys
-(`node_name`, `log_level`, `node_id`, `auto_mine`). Each backend section
+(`node_name`, `log_level`, `node_id`, `auto_mine`). Before it contacts the
+chain, the coordinator loads `signer_key` and exits with code 64 when the key
+is empty, names a keystore file that does not exist, is an all-zero seed, or is
+a public dev key that any other node can sign with. Each backend section
 becomes one `LaunchEntry`. Section names map to miner ids `[cpu]`→`cpu-0`,
 `[cuda.N]`→`cuda-N`, `[metal]`→`metal-0`, `[dwave]`/`[qpu]`→`qpu-0`. The
 backend name stays on the entry so the coordinator can derive `MinerKind`.

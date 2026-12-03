@@ -185,9 +185,11 @@ A miner takes jobs after it answers, or 30 seconds after its deadline. The
 `outcome=... summary=...`. A miner that does not list the `calibrate` feature
 makes the subcommand exit 64. See `docs/COORDINATOR.md`.
 
-`signer_key` accepts a keystore path, a 32-byte hex master seed, or a `//DevUri`
-such as `//Alice`. It also accepts any substrate secret URI, including a BIP39
-mnemonic phrase. `.env` holds credentials such as `DWAVE_API_KEY` — **never read or display its contents.**
+`signer_key` accepts a keystore path, a 32-byte hex master seed, or a BIP39
+mnemonic phrase with an optional derivation path. The coordinator refuses to
+start when the key is empty, names a keystore file that does not exist, is an
+all-zero seed, or is a public dev key such as `//Alice` or the dev phrase.
+`seed-chain` and `set-family` still accept a `//DevUri` as a Foundation signer. `.env` holds credentials such as `DWAVE_API_KEY` — **never read or display its contents.**
 
 ## The Python wheel
 
