@@ -18,9 +18,9 @@ if [ ! -f "$CONFIG_FILE" ]; then
 fi
 
 # First run: generate the signing keystore, as the v0.2 entrypoint did. Without
-# a usable signer the coordinator still mines, but signs with a zero account and
-# every proof it submits fails verification on chain. Mount your own keystore at
+# a usable signer the coordinator refuses to start. Mount your own keystore at
 # $QUIP_SIGNER_KEY to manage the key yourself; this step then does nothing.
+# signer_key in config.toml must name the same path.
 if [ ! -f "$KEYSTORE_FILE" ]; then
     echo "entrypoint: first run, generating hybrid keystore at $KEYSTORE_FILE"
     quip-coordinator keygen --out "$KEYSTORE_FILE"

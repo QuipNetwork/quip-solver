@@ -4,7 +4,7 @@
 use super::{ChainEnv, ChainEnvParams};
 use crate::app::RuntimeParams;
 use crate::chain::codec::extrinsic::{
-    load_hybrid_pair, miner_identity_bytes, signer_account_bytes,
+    is_public_dev_signer, load_hybrid_pair, miner_identity_bytes, signer_account_bytes,
 };
 use crate::chain::RealChainClient;
 use crate::config::CoordinatorConfig;
@@ -38,6 +38,22 @@ pub fn run(config_path: &Path, cfg: CoordinatorConfig, log_level: LogLevel) -> S
     );
     tracing::info!(validators = ?cfg.validators, "chain validators configured");
 
+    // Two distinct 32-byte values come out of one signer key, and mixing them
+    // up funds an address that never signs anything. The key is checked before
+    // anything touches the chain: a node without its own key must not mine.
+    let MinerKeys {
+        identity: miner_identity,
+        account: miner_account,
+        ss58: miner_ss58,
+    } = match miner_keys_from_key(&cfg.signer_key) {
+        Ok(keys) => keys,
+        Err(e) => {
+            tracing::error!(error = %e, "unusable signer_key; refusing to start");
+            return StdExitCode::from(ExitCode::ConfigInvalid as u8);
+        }
+    };
+    tracing::info!(account = %miner_ss58, "signer key loaded");
+
     let rt = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {
@@ -61,16 +77,6 @@ pub fn run(config_path: &Path, cfg: CoordinatorConfig, log_level: LogLevel) -> S
         .router
         .set_solver_pin(cfg.solver_pin.clone());
     let state = Arc::new(Mutex::new(coordinator_state));
-    // Two distinct 32-byte values come out of one signer key, and mixing them
-    // up funds an address that never signs anything. A live mining coordinator
-    // needs its signer key; without a usable one, warn and fall back to zeros —
-    // it still serves and feeds, but its proofs won't verify on-chain.
-    let MinerKeys {
-        identity: miner_identity,
-        account: miner_account,
-        ss58: miner_ss58,
-    } = miner_keys_from_key(&cfg.signer_key);
-
     let identity = identity_from_keys(miner_ss58, miner_account, cfg.node_id.as_deref());
 
     let funding = crate::chain::registration::funding::FundingParams {
@@ -209,54 +215,66 @@ struct MinerKeys {
     identity: [u8; 32],
     /// Signing `AccountId32`: pays fees, holds the balance, keys the maps.
     account: [u8; 32],
-    /// SS58 form of `account`, or `None` when no usable signer key loaded.
-    ss58: Option<String>,
+    /// SS58 form of `account`.
+    ss58: String,
 }
 
-fn miner_keys_from_key(signer_key: &str) -> MinerKeys {
-    match load_hybrid_pair(signer_key) {
-        Ok(pair) => {
-            let account = signer_account_bytes(&pair);
-            MinerKeys {
-                identity: miner_identity_bytes(&pair),
-                account,
-                ss58: Some(sp_core::crypto::AccountId32::from(account).to_ss58check()),
-            }
-        }
-        Err(e) => {
+/// Load the mining signer, refusing any key that is not this node's own.
+///
+/// A public dev key (`//Alice`, the dev phrase, or a dev seed) is shared by
+/// everyone who uses it: another node signing as the same account overwrites
+/// its descriptor and competes for its rewards. Those keys never mine.
+fn miner_keys_from_key(signer_key: &str) -> Result<MinerKeys, String> {
+    let pair = load_hybrid_pair(signer_key)?;
+    if is_public_dev_signer(signer_key, &pair) {
+        return Err("signer_key is a public dev key that anyone can sign with; \
+                    generate a private key with `quip-coordinator keygen`"
+            .to_string());
+    }
+    warn_on_open_keystore(signer_key);
+    let account = signer_account_bytes(&pair);
+    Ok(MinerKeys {
+        identity: miner_identity_bytes(&pair),
+        account,
+        ss58: sp_core::crypto::AccountId32::from(account).to_ss58check(),
+    })
+}
+
+/// Warn when a keystore file is readable by group or other users.
+fn warn_on_open_keystore(signer_key: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let Ok(meta) = std::fs::metadata(signer_key) else {
+            return;
+        };
+        let mode = meta.permissions().mode();
+        if meta.is_file() && mode & 0o077 != 0 {
             tracing::warn!(
-                error = %e,
-                "no usable signer key; PoW proofs will not verify on-chain"
+                path = signer_key,
+                mode = format_args!("{:o}", mode & 0o777),
+                "keystore is readable by other users; run chmod 600 on it"
             );
-            MinerKeys {
-                identity: [0u8; 32],
-                account: [0u8; 32],
-                ss58: None,
-            }
         }
     }
+    #[cfg(not(unix))]
+    let _ = signer_key;
 }
 
 /// Build the dashboard identity from the loaded signer keys.
-///
-/// An unkeyed coordinator advertises no identity at all. The dashboard reads
-/// an empty `ss58_address` as an absent identity and skips its whole identity
-/// block, which is the right answer for a process that cannot sign.
 fn identity_from_keys(
-    ss58: Option<String>,
+    ss58_address: String,
     account: [u8; 32],
     node_id: Option<&str>,
 ) -> crate::observe::metrics::Identity {
-    ss58.map_or_else(crate::observe::metrics::Identity::default, |ss58_address| {
-        crate::observe::metrics::Identity {
-            ss58_address,
-            account_id_hex: hex_encode(&account),
-            node_id: node_id.map_or_else(
-                || super::readiness::node_id_from_account(&account),
-                str::to_string,
-            ),
-        }
-    })
+    crate::observe::metrics::Identity {
+        ss58_address,
+        account_id_hex: hex_encode(&account),
+        node_id: node_id.map_or_else(
+            || super::readiness::node_id_from_account(&account),
+            str::to_string,
+        ),
+    }
 }
 
 /// Same readiness walk the feeder re-runs on every later round.

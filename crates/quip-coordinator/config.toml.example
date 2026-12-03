@@ -10,7 +10,10 @@
 # Optional display name. Defaults to the miner account's SS58 address.
 # node_name = "quip-cpu"
 validators = ["ws://127.0.0.1:9944"]
-signer_key = "//Alice"
+# The signing key: a keystore path (`quip-coordinator keygen --out PATH`), a
+# 32-byte hex seed, or a BIP39 mnemonic. Public dev keys such as //Alice are
+# refused, because any other node can sign as the same account.
+signer_key = "./keystore.json"
 # Host a peer uses to reach this node from outside the host. Required.
 # An empty string is not a host.
 public_host = "203.0.113.10"
