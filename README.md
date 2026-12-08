@@ -1,7 +1,5 @@
 # quip-solver
 
-> **Experimental software.** Use at your own risk. No production warranties.
-
 The v0.3 mining stack for the
 [quip-validator](https://gitlab.com/quip.network/quip-validator) Substrate
 chain. A coordinator follows the chain head and stages Ising problems for the
