@@ -104,8 +104,8 @@ rust:
   tags: [linux, amd64]
   script:
     - cargo fmt --all --check
-    - cargo clippy --workspace --exclude quip-coordinator --all-targets -- -D warnings
-    - cargo test --workspace --exclude quip-coordinator
+    - cargo clippy --locked --workspace --exclude quip-coordinator --all-targets -- -D warnings
+    - cargo test --locked --workspace --exclude quip-coordinator
   rules:
     - if: $CI_COMMIT_TAG
       when: never
@@ -121,8 +121,8 @@ coordinator:
   stage: test
   tags: [linux, amd64]
   script:
-    - cargo clippy -p quip-coordinator --all-targets -- -D warnings
-    - cargo test -p quip-coordinator
+    - cargo clippy --locked -p quip-coordinator --all-targets -- -D warnings
+    - cargo test --locked -p quip-coordinator
   rules:
     - if: $CI_COMMIT_TAG
       when: never
@@ -484,7 +484,7 @@ build-coordinator-darwin-arm64:
     - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.97.1 --no-modify-path
     - source "$CARGO_HOME/env"
   script:
-    - cargo build --release -p quip-coordinator
+    - cargo build --locked --release -p quip-coordinator
     - mkdir -p dist
     - cp target/release/quip-coordinator dist/quip-coordinator-darwin-arm64
     # The compiled-in version must match the tag. v0.3.0-rc3 shipped a binary
