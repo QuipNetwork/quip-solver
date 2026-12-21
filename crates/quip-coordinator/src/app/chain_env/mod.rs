@@ -38,6 +38,9 @@ pub struct ChainEnvParams {
     /// Set once `QuantumComputeMempool.Solvers` holds the signing account with
     /// the configured type. Mempool orders are staged only after this.
     pub solver_registered: Arc<AtomicBool>,
+    /// `[mempool].enabled`. When false the coordinator never registers as a
+    /// solver, so the feeder never reads or stages mempool orders.
+    pub mempool_enabled: bool,
 }
 
 /// The chain as the coordinator's [`WorkSource`] and [`ResultSink`].
@@ -173,12 +176,15 @@ impl<C: ChainClient + SyncSource + BalanceSource + 'static> WorkSource for Chain
     }
 
     async fn ensure_solver_registered(&self) {
+        if !self.params.mempool_enabled {
+            return;
+        }
         let _ = register_round_solver(self.chain.as_ref(), self.params.solver_registered.as_ref())
             .await;
     }
 
     fn solver_registered(&self) -> bool {
-        self.params.solver_registered.load(Ordering::Relaxed)
+        self.params.mempool_enabled && self.params.solver_registered.load(Ordering::Relaxed)
     }
 }
 
@@ -206,5 +212,70 @@ impl<C: ChainClient> ResultSink for C {
         ChainClient::submit_solution(self, proof)
             .await
             .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChainEnv, ChainEnvParams};
+    use crate::chain::registration::funding::FundingParams;
+    use crate::config::DescriptorParams;
+    use crate::coordinator::WorkSource;
+    use crate::testing::fake_chain::FakeChain;
+    use crate::types::snapshot::MiningSnapshot;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    fn snap() -> MiningSnapshot {
+        MiningSnapshot {
+            head_hash: [0u8; 32],
+            last_proof_block_hash: [1u8; 32],
+            topology_hash: vec![0u8; 32],
+            nodes: vec![0, 1],
+            edges: vec![(0, 1)],
+            allowed_h_milli: vec![0],
+            allowed_j_milli: vec![0],
+            allowed_spin_milli: vec![-1000, 1000],
+            min_solutions: 1,
+            max_energy_milli: 0,
+            min_diversity_milli: 0,
+            block_number: 1,
+            spec_version: 117,
+            target_proof_blocks: crate::types::snapshot::TARGET_PROOF_BLOCKS,
+            family: None,
+        }
+    }
+
+    fn env(mempool_enabled: bool) -> (Arc<FakeChain>, ChainEnv<FakeChain>) {
+        let fake = Arc::new(FakeChain::new(snap(), None));
+        let env = ChainEnv::new(
+            Arc::clone(&fake),
+            ChainEnvParams {
+                miner_account: [0xab; 32],
+                funding: FundingParams::default(),
+                descriptor: DescriptorParams::default(),
+                descriptor_filed: Arc::new(AtomicBool::new(false)),
+                miner_registered: Arc::new(AtomicBool::new(false)),
+                solver_registered: Arc::new(AtomicBool::new(false)),
+                mempool_enabled,
+            },
+        );
+        (fake, env)
+    }
+
+    #[tokio::test]
+    async fn a_disabled_mempool_never_registers_the_solver() {
+        let (fake, env) = env(false);
+        env.ensure_solver_registered().await;
+        assert!(!env.solver_registered());
+        assert!(!fake.solver_registration_attempted());
+    }
+
+    #[tokio::test]
+    async fn an_enabled_mempool_registers_the_solver() {
+        let (fake, env) = env(true);
+        env.ensure_solver_registered().await;
+        assert!(env.solver_registered());
+        assert!(fake.solver_registration_attempted());
     }
 }

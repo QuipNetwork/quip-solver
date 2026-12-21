@@ -185,6 +185,11 @@ A miner takes jobs after it answers, or 30 seconds after its deadline. The
 `outcome=... summary=...`. A miner that does not list the `calibrate` feature
 makes the subcommand exit 64. See `docs/COORDINATOR.md`.
 
+The `[mempool]` section turns the mempool order feeder on or off. `enabled`
+defaults to `true`. With `false` the coordinator mines qblocks only. It skips
+solver registration and reads no orders. Use it on a host whose miners cannot
+take mempool jobs, or when the validator cannot take the read load.
+
 `signer_key` accepts a keystore path, a 32-byte hex master seed, or a BIP39
 mnemonic phrase with an optional derivation path. The coordinator refuses to
 start when the key is empty, names a keystore file that does not exist, is an

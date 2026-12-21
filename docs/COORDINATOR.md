@@ -485,6 +485,12 @@ uncached. Read and decode errors leave the feeder free to retry. Open discovery
 needs no type read. The feeder requires registration before staging any order.
 Restart the coordinator after another process changes its solver registration.
 
+The `[mempool]` section has one key, `enabled`, which defaults to `true`.
+Set it to `false` to mine qblocks only. The coordinator then skips solver
+registration and reads no mempool orders. It logs this once at `info` at
+startup. Use it on a host whose miners cannot take mempool jobs. Also use it
+when the validator cannot take the read load of the order feeder.
+
 ### Mempool assignment
 
 Each block, the feeder lists `OpenOrders` and the registered solver accounts.

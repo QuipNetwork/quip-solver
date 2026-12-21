@@ -142,6 +142,7 @@ fn chain_env_params() -> ChainEnvParams {
         descriptor_filed: Arc::new(AtomicBool::new(false)),
         miner_registered: Arc::new(AtomicBool::new(false)),
         solver_registered: Arc::new(AtomicBool::new(false)),
+        mempool_enabled: true,
     }
 }
 

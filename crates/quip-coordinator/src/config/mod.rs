@@ -156,6 +156,38 @@ pub struct CoordinatorConfig {
     pub solver_pin: Option<String>,
     /// `[calibration]`: what a solver tunes on before its first job.
     pub calibration: CalibrationConfig,
+    /// `[mempool]`: whether to stage open mempool orders on capable miners.
+    pub mempool: MempoolConfig,
+}
+
+/// `[mempool]` config: the `QuantumComputeMempool` order feeder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MempoolConfig {
+    /// Whether to register as a solver and read open orders. Defaults to
+    /// `true`. `false` mines qblocks only.
+    pub enabled: bool,
+}
+
+impl Default for MempoolConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+fn parse_mempool(root: &toml::Table) -> Result<MempoolConfig, ConfigError> {
+    let mut cfg = MempoolConfig::default();
+    let Some(section) = root.get("mempool") else {
+        return Ok(cfg);
+    };
+    let table = section
+        .as_table()
+        .ok_or_else(|| ConfigError::BadToml("[mempool] must be a table".into()))?;
+    if let Some(v) = table.get("enabled") {
+        cfg.enabled = v.as_bool().ok_or_else(|| {
+            ConfigError::BadToml("[mempool].enabled: expected true or false".into())
+        })?;
+    }
+    Ok(cfg)
 }
 
 /// Largest `[calibration].qblocks` value.
@@ -492,6 +524,7 @@ pub fn parse_config(toml_text: &str) -> Result<CoordinatorConfig, ConfigError> {
     let launch = parse_launch(&root)?;
     let dashboard = parse_dashboard(&root);
     let calibration = parse_calibration(&root)?;
+    let mempool = parse_mempool(&root)?;
 
     if launch.is_empty() {
         // Keys that only ever existed in the v0.2 `quip-miner` config. The v0.3
@@ -532,6 +565,7 @@ pub fn parse_config(toml_text: &str) -> Result<CoordinatorConfig, ConfigError> {
         node_log_level: identity.node_log_level,
         solver_pin,
         calibration,
+        mempool,
     })
 }
 
@@ -603,6 +637,37 @@ budget_reset_day = 1
                 deadline_s: 1,
             }
         );
+    }
+
+    #[test]
+    fn the_mempool_feeder_is_on_by_default() {
+        assert!(
+            parse_config(&cpu_config(IDENTITY))
+                .expect("parse")
+                .mempool
+                .enabled
+        );
+    }
+
+    #[test]
+    fn mempool_enabled_false_turns_the_feeder_off() {
+        let cfg = parse_config(&format!(
+            "{}\n[mempool]\nenabled = false\n",
+            cpu_config(IDENTITY)
+        ))
+        .expect("parse");
+        assert!(!cfg.mempool.enabled);
+    }
+
+    #[test]
+    fn a_non_bool_mempool_enabled_is_refused() {
+        let err = parse_config(&format!(
+            "{}\n[mempool]\nenabled = \"no\"\n",
+            cpu_config(IDENTITY)
+        ))
+        .err()
+        .expect("error");
+        assert!(err.to_string().contains("[mempool].enabled"), "{err}");
     }
 
     #[test]

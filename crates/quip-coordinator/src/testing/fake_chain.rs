@@ -16,7 +16,7 @@ use crate::types::snapshot::{DecayParams, MiningSnapshot};
 
 use async_trait::async_trait;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 fn scripted_order_id(order: &JobOrder) -> Option<u64> {
@@ -91,6 +91,8 @@ pub struct FakeChain {
     solver_registration_result: Mutex<Result<RegistrationOutcome, ChainError>>,
     /// Calls that reached the `register_solver` submit path.
     solver_registration_submits: Mutex<usize>,
+    /// Set by every [`ChainClient::ensure_solver_registered`] call.
+    solver_registration_attempted: AtomicBool,
     /// How long each `submit_proof` takes before it returns.
     submit_delay: Mutex<std::time::Duration>,
     /// How long each `fetch_qblock_by_id` takes before it returns.
@@ -141,6 +143,7 @@ impl FakeChain {
             solver_registered: Mutex::new(false),
             solver_registration_result: Mutex::new(Ok(RegistrationOutcome::Registered)),
             solver_registration_submits: Mutex::new(0),
+            solver_registration_attempted: AtomicBool::new(false),
             submit_delay: Mutex::new(std::time::Duration::ZERO),
             qblock_read_delay: Mutex::new(std::time::Duration::ZERO),
         }
@@ -187,6 +190,12 @@ impl FakeChain {
         {
             *self.solver_registration_result.lock().unwrap() = result;
         }
+    }
+
+    /// Whether anything called [`ChainClient::ensure_solver_registered`].
+    #[must_use]
+    pub fn solver_registration_attempted(&self) -> bool {
+        self.solver_registration_attempted.load(Ordering::Relaxed)
     }
 
     /// How many `register_solver` extrinsics the fake chain was asked to submit.
@@ -784,6 +793,8 @@ impl ChainClient for FakeChain {
     }
 
     async fn ensure_solver_registered(&self) -> Result<RegistrationOutcome, ChainError> {
+        self.solver_registration_attempted
+            .store(true, Ordering::Relaxed);
         #[expect(
             clippy::unwrap_used,
             reason = "test double; Mutex poison is a test failure"
