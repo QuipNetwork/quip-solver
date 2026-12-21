@@ -43,7 +43,15 @@ pub(super) async fn stage_mempool_orders<W: WorkSource + ?Sized>(
     if state.lock().await.router.miner_ids().is_empty() {
         return false;
     }
-    let orders = match work.mempool_orders().await {
+    // Every open id is read until the feeder chooses orders by miner capacity.
+    let ids = match work.open_order_ids().await {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::debug!(error = %e, "feeder: mempool order read failed");
+            return false;
+        }
+    };
+    let orders = match work.mempool_orders_by_id(&ids).await {
         Ok(orders) => orders,
         Err(e) => {
             tracing::debug!(error = %e, "feeder: mempool order read failed");
@@ -51,7 +59,10 @@ pub(super) async fn stage_mempool_orders<W: WorkSource + ?Sized>(
         }
     };
     let mut st = state.lock().await;
-    for order in orders {
+    for (_, order) in orders {
+        let Some(order) = order else {
+            continue;
+        };
         if st.mempool_orders.contains_key(&order.order_id) {
             continue;
         }

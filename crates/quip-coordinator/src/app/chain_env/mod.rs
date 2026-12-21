@@ -101,11 +101,32 @@ impl<C: ChainClient + SyncSource + BalanceSource + 'static> WorkSource for Chain
             .map_err(|e| e.to_string())
     }
 
-    async fn mempool_orders(&self) -> Result<Vec<JobOrder>, String> {
+    async fn open_order_ids(&self) -> Result<Vec<u64>, String> {
         self.chain
-            .fetch_mempool_orders(self.params.miner_account)
+            .fetch_open_order_ids()
             .await
             .map_err(|e| e.to_string())
+    }
+
+    async fn mempool_orders_by_id(
+        &self,
+        ids: &[u64],
+    ) -> Result<Vec<(u64, Option<JobOrder>)>, String> {
+        self.chain
+            .fetch_mempool_orders_by_id(ids, self.params.miner_account)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn solver_accounts(&self) -> Result<Vec<[u8; 32]>, String> {
+        self.chain
+            .fetch_solver_accounts()
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    fn solver_account(&self) -> [u8; 32] {
+        self.params.miner_account
     }
 
     async fn wait_synced(&self) -> Result<(), String> {

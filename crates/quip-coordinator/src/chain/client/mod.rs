@@ -181,10 +181,19 @@ impl ChainClient for RealChainClient {
         self.read_pending_proofs().await
     }
 
-    async fn fetch_mempool_orders(
+    async fn fetch_open_order_ids(&self) -> Result<Vec<u64>, ChainError> {
+        self.read_open_order_ids().await
+    }
+
+    async fn fetch_mempool_orders_by_id(
         &self,
+        ids: &[u64],
         miner_account: [u8; 32],
-    ) -> Result<Vec<JobOrder>, ChainError> {
-        self.read_mempool_orders(miner_account).await
+    ) -> Result<Vec<(u64, Option<JobOrder>)>, ChainError> {
+        self.read_mempool_orders_by_id(ids, miner_account).await
+    }
+
+    async fn fetch_solver_accounts(&self) -> Result<Vec<[u8; 32]>, ChainError> {
+        self.read_solver_accounts().await
     }
 }
