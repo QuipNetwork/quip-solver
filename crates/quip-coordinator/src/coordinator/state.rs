@@ -6,6 +6,7 @@ use crate::coordinator::scoring::validate::ResolvedTopo;
 use crate::miner::session::service::gen_session_token;
 use crate::miner::session::state::{SessionHost, SessionState};
 use crate::miner::session::stream::shutdown_msg;
+use crate::types::order::JobOrder;
 use crate::types::topology::Topology;
 use quip_proto::v1::{coord_msg, Capabilities, RejectReason};
 use quip_protocol::session::PROTOCOL_VERSION;
@@ -120,9 +121,10 @@ pub struct CoordinatorState {
     pub mempool_unfit: HashSet<u64>,
     /// [`Router::caps_epoch`] value last applied to [`Self::mempool_unfit`].
     pub mempool_unfit_epoch: u64,
-    /// Order id to the miner that holds it. The order is staged or dispatched,
-    /// and it has not settled.
-    pub mempool_in_flight: HashMap<Vec<u8>, String>,
+    /// Orders read while every capable ready miner was already full.
+    /// The feeder tries these before it reads a new order. The map holds at
+    /// most one pass of order bodies.
+    pub mempool_waiting: HashMap<u64, JobOrder>,
     /// The calibration miners that list the `calibrate` feature receive before
     /// their first job. Set once at startup, before any session starts.
     /// `None` turns calibration off.
@@ -163,7 +165,7 @@ impl CoordinatorState {
             mempool_seen: HashSet::new(),
             mempool_unfit: HashSet::new(),
             mempool_unfit_epoch: 0,
-            mempool_in_flight: HashMap::new(),
+            mempool_waiting: HashMap::new(),
             calibration: None,
         }
     }
@@ -321,6 +323,7 @@ impl CoordinatorState {
         {
             return false;
         }
+        self.apply_mempool_cap_drops();
         tracing::debug!(
             miner = %miner_id,
             max_nodes = caps.max_nodes,
@@ -338,7 +341,7 @@ impl CoordinatorState {
     /// Drop `order_id`'s miner slot. `restage` also forgets the read, so a
     /// later pass can take the order again.
     pub(crate) fn release_mempool_slot(&mut self, order_id: &[u8], restage: bool) {
-        let _ = self.mempool_in_flight.remove(order_id);
+        let _ = self.router.mempool_in_flight.remove(order_id);
         if !restage {
             return;
         }
@@ -346,6 +349,14 @@ impl CoordinatorState {
             return;
         };
         let _ = self.mempool_seen.remove(&id);
+    }
+
+    /// Clear the read for every mempool job that a reroute could not place
+    /// under the per-miner cap.
+    pub(crate) fn apply_mempool_cap_drops(&mut self) {
+        for order_id in self.router.take_mempool_cap_drops() {
+            self.release_mempool_slot(&order_id, true);
+        }
     }
 
     /// Apply a mempool reject after [`Router::on_reject`].
@@ -359,13 +370,21 @@ impl CoordinatorState {
         staged_on: Option<&str>,
         reason: i32,
     ) {
-        if !self.mempool_in_flight.contains_key(order_id) {
+        let Some(id) = mempool_order_key(order_id) else {
+            return;
+        };
+        if !self.mempool_seen.contains(&id) && !self.mempool_orders.contains_key(order_id) {
             return;
         }
-        if let Some(miner) = staged_on {
-            if let Some(holder) = self.mempool_in_flight.get_mut(order_id) {
-                miner.clone_into(holder);
+        if self.router.mempool_in_flight.contains_key(order_id) {
+            if let Some(miner) = staged_on {
+                if let Some(holder) = self.router.mempool_in_flight.get_mut(order_id) {
+                    miner.clone_into(holder);
+                }
             }
+            return;
+        }
+        if self.router.mempool_cap_drop_pending(order_id) {
             return;
         }
         self.release_mempool_slot(order_id, reason == RejectReason::Overloaded as i32);
@@ -409,27 +428,20 @@ impl crate::miner::SessionGate for Arc<Mutex<CoordinatorState>> {
         let jobs = st.reclaim_miner(miner_id);
         for job in jobs {
             let job_id = job.job_id.clone();
-            if let Some(miner) = st.router.route(job) {
-                if let Some(holder) = st.mempool_in_flight.get_mut(&job_id) {
-                    *holder = miner;
-                }
-            } else {
-                // The order is no longer on a miner. Free the slot. Leave the
-                // read in place, matching the old rule that a failed reclaim
-                // does not stage the order again.
+            if st.router.route(job).is_none() && !st.router.mempool_cap_drop_pending(&job_id) {
+                // No miner can take the job. Free the slot and keep the read,
+                // so a failed reclaim does not stage the order again.
                 st.release_mempool_slot(&job_id, false);
             }
         }
+        st.apply_mempool_cap_drops();
     }
     async fn retire(&self, miner_id: &str) {
         let mut st = self.lock().await;
         let jobs = st.retire_miner(miner_id);
         for job in jobs {
             let job_id = job.job_id.clone();
-            if let Some(miner) = st.router.route(job) {
-                if let Some(holder) = st.mempool_in_flight.get_mut(&job_id) {
-                    *holder = miner;
-                }
+            if st.router.route(job).is_some() || st.router.mempool_cap_drop_pending(&job_id) {
                 continue;
             }
             if st.mempool_orders.remove(&job_id).is_some() {
@@ -447,5 +459,6 @@ impl crate::miner::SessionGate for Arc<Mutex<CoordinatorState>> {
                 );
             }
         }
+        st.apply_mempool_cap_drops();
     }
 }

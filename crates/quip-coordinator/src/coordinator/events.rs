@@ -87,6 +87,7 @@ impl<R: ResultSink + ?Sized + 'static> SessionEvents for CoordinatorService<R> {
             st.dispatch_inflight(miner_id, job.clone());
             jobs.push(job);
         }
+        st.apply_mempool_cap_drops();
         tracing::debug!(
             miner = %miner_id,
             added = credits,
@@ -201,6 +202,7 @@ impl<R: ResultSink + ?Sized + 'static> SessionEvents for CoordinatorService<R> {
             st.router.on_reject(&link.miner_id, job, rej.reason);
             let staged_on = st.router.staged_miner(&job_id);
             st.note_mempool_reject(&job_id, staged_on.as_deref(), rej.reason);
+            st.apply_mempool_cap_drops();
         }
         Flow::Continue
     }

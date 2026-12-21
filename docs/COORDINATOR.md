@@ -489,7 +489,7 @@ Restart the coordinator after another process changes its solver registration.
 
 Each block, the feeder lists `OpenOrders` and the registered solver accounts.
 It ranks the solvers for each open order. It takes an order when this
-coordinator is one of the top 3. It leaves every other order unread. Every
+coordinator is one of the top 5. It leaves every other order unread. Every
 coordinator computes the same rank, so the coordinators do not talk to each
 other.
 
@@ -499,9 +499,12 @@ does not already hold one. It skips an order that no connected miner can
 take. It does not read that order again until the miner set or a miner's
 capabilities change.
 
-If every ready miner that can take the order already holds one, the feeder
-does not record the order. A later pass can read it. One pass reads at most
-16 orders.
+A ready miner that can take the order may already hold one. The feeder then
+keeps that order in a list of at most 16 orders. A later pass does not read
+a listed order from the chain. The next pass places a listed order that now
+has room, and only then reads a new order. The feeder drops a listed order
+when that order is no longer open. A full list leaves the next no-room order
+unread. One pass reads at most 16 new orders.
 
 When a miner rejects a staged order and no other miner takes it, the feeder
 frees the slot. The feeder reads an overloaded order again on a later pass.
@@ -510,7 +513,7 @@ Any other reject stays recorded, so the feeder does not read it again.
 Other solver implementations match this rule:
 
 1. Copy the solver accounts. Sort them in ascending byte order and remove
-   duplicates. `n` is that length. `k` is the smaller of 3 and `n`.
+   duplicates. `n` is that length. `k` is the smaller of 5 and `n`.
 2. For each `i` from 0 through `k - 1`, build one hash input. The input is
    the domain `quip/mempool-assign/v1`, then the order id as 8 little-endian
    bytes, then `i` as 4 little-endian bytes. The hash is BLAKE2b-256 with no
@@ -518,10 +521,10 @@ Other solver implementations match this rule:
    solver at `i` with the solver at `i + (r mod (n - i))`.
 3. The first `k` solvers are the assignees, in that order.
 
-With 3 solvers or fewer, the rule assigns every order to every solver.
+With 5 solvers or fewer, the rule assigns every order to every solver.
 
 If every assignee is offline, or if none of them can fit the order, that
-order stays unserved. The rank list stops at 3 solvers.
+order stays unserved. The rank list stops at 5 solvers.
 
 ### Adaptive staging window
 

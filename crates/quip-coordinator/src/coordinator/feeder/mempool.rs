@@ -11,8 +11,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-/// Mempool orders one miner holds at a time.
-pub(super) const MEMPOOL_SLOTS_PER_MINER: usize = 1;
+pub(super) use crate::coordinator::router::MEMPOOL_SLOTS_PER_MINER;
 
 /// Most order-body reads in one pass.
 pub(super) const MEMPOOL_READS_PER_PASS: usize = 16;
@@ -45,7 +44,10 @@ fn order_gates(order: &JobOrder) -> QualityGates {
 /// orders and holds at most [`MEMPOOL_SLOTS_PER_MINER`] order per miner that
 /// is not calibrating. An order no connected miner can take is not read again
 /// until the miner set or its capabilities change. An order that fits only
-/// miners who already hold one is not recorded, so a later pass can read it.
+/// miners who already hold one is stored, up to [`MEMPOOL_READS_PER_PASS`]
+/// orders, and is not read again. The next pass places a stored order that
+/// now has room before it reads a new order. A full list leaves the next
+/// such order unread.
 ///
 /// Returns whether the pass finished. `false` means no miner was ready, or a
 /// read failed. A full coordinator still lists open ids, so an order that has
@@ -71,6 +73,7 @@ pub(super) async fn stage_mempool_orders<W: WorkSource + ?Sized>(
         if st.router.ready_miner_count() == 0 {
             return false;
         }
+        let _ = admit_waiting(&mut st);
         open_slots(&st)
     };
     if free == 0 {
@@ -90,7 +93,8 @@ pub(super) async fn stage_mempool_orders<W: WorkSource + ?Sized>(
             tracing::debug!("feeder: this coordinator is not a registered mempool solver");
             return true;
         }
-        assigned_queue(&open, &st.mempool_seen, &me, &solvers)
+        let waiting: HashSet<u64> = st.mempool_waiting.keys().copied().collect();
+        assigned_queue(&open, &st.mempool_seen, &waiting, &me, &solvers)
     };
     let assigned = queue.len();
     let mut staged = 0usize;
@@ -144,7 +148,8 @@ fn retain_open(state: &mut CoordinatorState, open: &HashSet<u64>) {
     }
     state.mempool_seen.retain(|id| open.contains(id));
     state.mempool_unfit.retain(|id| open.contains(id));
-    state.mempool_in_flight.retain(|raw, _miner| {
+    state.mempool_waiting.retain(|id, _order| open.contains(id));
+    state.router.mempool_in_flight.retain(|raw, _miner| {
         <[u8; 8]>::try_from(raw.as_slice())
             .ok()
             .is_some_and(|bytes| open.contains(&u64::from_le_bytes(bytes)))
@@ -164,11 +169,7 @@ fn open_slots(state: &CoordinatorState) -> usize {
 
 /// Mempool orders `miner` currently holds.
 fn held(state: &CoordinatorState, miner: &str) -> usize {
-    state
-        .mempool_in_flight
-        .values()
-        .filter(|holder| holder.as_str() == miner)
-        .count()
+    state.router.mempool_held(miner)
 }
 
 /// Lowest-id ready miner that can take `job` and still has a free slot.
@@ -190,13 +191,14 @@ fn miner_with_room(state: &CoordinatorState, job: &Job) -> Option<String> {
 fn assigned_queue(
     open: &[u64],
     seen: &HashSet<u64>,
+    waiting: &HashSet<u64>,
     me: &[u8; 32],
     solvers: &[[u8; 32]],
 ) -> VecDeque<(usize, u64)> {
     let mut once = HashSet::new();
     let mut queue = Vec::new();
     for &id in open {
-        if !once.insert(id) || seen.contains(&id) {
+        if !once.insert(id) || seen.contains(&id) || waiting.contains(&id) {
             continue;
         }
         if let Some(rank) = assignment_rank(id, me, solvers) {
@@ -207,14 +209,69 @@ fn assigned_queue(
     VecDeque::from(queue)
 }
 
+/// What one read order did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    /// The order took a miner slot.
+    Staged,
+    /// The body is stored, or the waiting list was full and the order stays unread.
+    NoRoom,
+    /// The order is closed, broken, or unfit. It is in `mempool_seen`.
+    Decided,
+}
+
+/// Place stored orders that now have room. Returns how many took a slot.
+fn admit_waiting(state: &mut CoordinatorState) -> usize {
+    let mut ids: Vec<u64> = state.mempool_waiting.keys().copied().collect();
+    ids.sort_unstable();
+    let mut staged = 0usize;
+    for id in ids {
+        if open_slots(state) == 0 {
+            break;
+        }
+        let Some(order) = state.mempool_waiting.get(&id).cloned() else {
+            continue;
+        };
+        match consider(state, id, Some(order), false) {
+            Decision::Staged => {
+                let _ = state.mempool_waiting.remove(&id);
+                staged = staged.saturating_add(1);
+            }
+            Decision::Decided => {
+                let _ = state.mempool_waiting.remove(&id);
+            }
+            Decision::NoRoom => {}
+        }
+    }
+    staged
+}
+
+/// Keep `order` until a later pass can place it. A full list leaves it unread.
+fn store_waiting(state: &mut CoordinatorState, id: u64, order: JobOrder) {
+    if state.mempool_waiting.contains_key(&id) {
+        return;
+    }
+    if state.mempool_waiting.len() >= MEMPOOL_READS_PER_PASS {
+        return;
+    }
+    let _ = state.mempool_waiting.insert(id, order);
+}
+
 /// Record `id` when the pass decides it. Returns whether the order took a slot.
-///
-/// An order that no connected miner can take is unfit. An order that fits only
-/// miners who already hold [`MEMPOOL_SLOTS_PER_MINER`] jobs is left unread.
 fn admit_order(state: &mut CoordinatorState, id: u64, order: Option<JobOrder>) -> bool {
+    consider(state, id, order, true) == Decision::Staged
+}
+
+/// Decide `order`. `store_wait` writes a no-room order into the waiting list.
+fn consider(
+    state: &mut CoordinatorState,
+    id: u64,
+    order: Option<JobOrder>,
+    store_wait: bool,
+) -> Decision {
     let Some(order) = order else {
         let _ = state.mempool_seen.insert(id);
-        return false;
+        return Decision::Decided;
     };
     let Some(job) = job_order_to_job(&order) else {
         let _ = state.mempool_seen.insert(id);
@@ -224,7 +281,7 @@ fn admit_order(state: &mut CoordinatorState, id: u64, order: Option<JobOrder>) -
             edges = order.edges.len(),
             "feeder: mempool order's node list cannot index its own edges; skipping it"
         );
-        return false;
+        return Decision::Decided;
     };
     let reasons = state.router.ineligible_reasons(&job);
     if reasons.len() == state.router.miner_ids().len() {
@@ -235,24 +292,27 @@ fn admit_order(state: &mut CoordinatorState, id: u64, order: Option<JobOrder>) -
             reasons = ?reasons,
             "feeder: no connected miner can take this mempool order"
         );
-        return false;
+        return Decision::Decided;
     }
     let Some(miner) = miner_with_room(state, &job) else {
         tracing::debug!(
             order = id,
             "feeder: no ready miner has room for this mempool order"
         );
-        return false;
+        if store_wait {
+            store_waiting(state, id, order);
+        }
+        return Decision::NoRoom;
     };
     if !state.router.stage_on(&miner, job) {
-        return false;
+        return Decision::NoRoom;
     }
     let _ = state.mempool_seen.insert(id);
     let key = order.order_id.clone();
     let _ = state
         .mempool_orders
         .insert(key.clone(), order_gates(&order));
-    let _ = state.mempool_in_flight.insert(key, miner.clone());
+    let _ = state.router.mempool_in_flight.insert(key, miner.clone());
     tracing::info!(
         order = %crate::types::hex::hex_encode(&order.order_id),
         miner = %miner,
@@ -260,7 +320,7 @@ fn admit_order(state: &mut CoordinatorState, id: u64, order: Option<JobOrder>) -
         "feeder: staged mempool order"
     );
     state.sessions.wake_dispatcher(&miner);
-    true
+    Decision::Staged
 }
 
 #[cfg(test)]
@@ -269,11 +329,12 @@ mod tests {
     use crate::chain::ChainClient;
     use crate::coordinator::events::CoordinatorService;
     use crate::coordinator::feeder::assign::assignment_rank;
+    use crate::coordinator::producer::job_order_to_job;
     use crate::coordinator::router::MinerCaps;
     use crate::coordinator::state::CoordinatorState;
     use crate::coordinator::{ResultSink, WorkSource};
     use crate::miner::session::handlers::SessionLink;
-    use crate::miner::SessionEvents;
+    use crate::miner::{SessionEvents, SessionGate};
     use crate::testing::fake_chain::FakeChain;
     use crate::types::miner::MinerInfo;
     use crate::types::order::{JobMode, JobOrder};
@@ -477,7 +538,7 @@ mod tests {
     ) -> Vec<u64> {
         let st = state.lock().await;
         let mut ids = Vec::new();
-        for raw in st.mempool_in_flight.keys() {
+        for raw in st.router.mempool_in_flight.keys() {
             let Ok(bytes) = <[u8; 8]>::try_from(raw.as_slice()) else {
                 continue;
             };
@@ -506,7 +567,7 @@ mod tests {
     /// A successful settle: the slot is free and the decision stays, so the
     /// order is not read again.
     async fn release_all(state: &Arc<Mutex<CoordinatorState>>) {
-        state.lock().await.mempool_in_flight.clear();
+        state.lock().await.router.mempool_in_flight.clear();
     }
 
     #[tokio::test]
@@ -535,14 +596,14 @@ mod tests {
 
     #[tokio::test]
     async fn one_miner_takes_one_order_per_pass() {
-        // 1 miner; 3 solvers incl. me, so every order is assigned to me; 50 open orders.
+        // 1 miner; 5 solvers incl. me, so every order is assigned to me; 50 open orders.
         let me = [0u8; 32];
         let orders: Vec<JobOrder> = (1..=50).map(|id| scripted_order(id, 2)).collect();
-        let work = work_for(orders, solvers(3), me);
+        let work = work_for(orders, solvers(5), me);
         let state = Arc::new(Mutex::new(CoordinatorState::new()));
         register_miner(&state, "only", caps()).await;
         assert!(stage_mempool_orders(&work, &state).await);
-        assert_eq!(state.lock().await.mempool_in_flight.len(), 1);
+        assert_eq!(state.lock().await.router.mempool_in_flight.len(), 1);
         assert_eq!(
             work.chain.mempool_order_reads(),
             1,
@@ -556,12 +617,13 @@ mod tests {
         // still open, so the slot stays taken.
         let me = [0u8; 32];
         let orders: Vec<JobOrder> = (1..=50).map(|id| scripted_order(id, 2)).collect();
-        let work = work_for(orders, solvers(3), me);
+        let work = work_for(orders, solvers(5), me);
         let state = Arc::new(Mutex::new(CoordinatorState::new()));
         register_miner(&state, "only", caps()).await;
         let _ = state
             .lock()
             .await
+            .router
             .mempool_in_flight
             .insert(1u64.to_le_bytes().to_vec(), "only".to_owned());
         let before = work.chain.mempool_order_reads();
@@ -574,20 +636,33 @@ mod tests {
         // solver list does not contain me
         let me = [9u8; 32];
         let orders = vec![scripted_order(1, 2)];
-        let work = work_for(orders, solvers(3), me);
+        let work = work_for(orders, solvers(5), me);
         let state = Arc::new(Mutex::new(CoordinatorState::new()));
         register_miner(&state, "only", caps()).await;
         assert!(stage_mempool_orders(&work, &state).await);
         assert_eq!(work.chain.mempool_order_reads(), 0);
     }
 
+    /// Lowest assignment rank first. With 5 solvers the ranks are not tied.
+    fn ids_by_rank(me: &[u8; 32], solvers: &[[u8; 32]]) -> Vec<u64> {
+        let mut ids: Vec<u64> = (1..=40).collect();
+        ids.sort_by_key(|id| (assignment_rank(*id, me, solvers).unwrap_or(usize::MAX), *id));
+        ids
+    }
+
     #[tokio::test]
     async fn an_order_no_miner_can_take_is_skipped_and_not_read_again() {
-        // 1 miner with max_nodes = 10; 3 solvers incl. me; order 1 has 20 nodes, order 2 has 2 nodes.
-        // With 3 solvers both orders tie on rank, so order 1 is read first.
+        // 1 miner with max_nodes = 10; 5 solvers incl. me. The better-ranked
+        // order has 20 nodes, so it is read before the order the miner can take.
         let me = [0u8; 32];
-        let orders = vec![scripted_order(1, 20), scripted_order(2, 2)];
-        let work = work_for(orders, solvers(3), me);
+        let solver_list = solvers(5);
+        let ranked = ids_by_rank(&me, &solver_list);
+        let unfit_id = ranked.first().copied().unwrap_or(0);
+        let fit_id = ranked.get(1).copied().unwrap_or(0);
+        assert_ne!(unfit_id, 0);
+        assert_ne!(fit_id, 0);
+        let orders = vec![scripted_order(unfit_id, 20), scripted_order(fit_id, 2)];
+        let work = work_for(orders, solver_list, me);
         let state = Arc::new(Mutex::new(CoordinatorState::new()));
         register_miner(
             &state,
@@ -599,7 +674,7 @@ mod tests {
         )
         .await;
         assert!(stage_mempool_orders(&work, &state).await);
-        assert!(state.lock().await.mempool_unfit.contains(&1));
+        assert!(state.lock().await.mempool_unfit.contains(&unfit_id));
         let reads = work.chain.mempool_order_reads();
         release_all(&state).await;
         assert!(stage_mempool_orders(&work, &state).await);
@@ -612,9 +687,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_miner_makes_unfit_orders_eligible_again() {
-        // 1 miner with max_nodes = 10; 3 solvers incl. me; order 1 has 20 nodes and is the only open order.
+        // 1 miner with max_nodes = 10; 5 solvers incl. me; order 1 has 20 nodes and is the only open order.
         let me = [0u8; 32];
-        let work = work_for(vec![scripted_order(1, 20)], solvers(3), me);
+        let work = work_for(vec![scripted_order(1, 20)], solvers(5), me);
         let state = Arc::new(Mutex::new(CoordinatorState::new()));
         register_miner(
             &state,
@@ -640,16 +715,17 @@ mod tests {
         assert!(state
             .lock()
             .await
+            .router
             .mempool_in_flight
             .contains_key(1u64.to_le_bytes().as_slice()));
     }
 
     #[tokio::test]
     async fn unfit_orders_cannot_burst_past_the_read_budget() {
-        // 1 miner with max_nodes = 10; 3 solvers incl. me; 40 open orders, all with 20 nodes.
+        // 1 miner with max_nodes = 10; 5 solvers incl. me; 40 open orders, all with 20 nodes.
         let me = [0u8; 32];
         let orders: Vec<JobOrder> = (1..=40).map(|id| scripted_order(id, 20)).collect();
-        let work = work_for(orders, solvers(3), me);
+        let work = work_for(orders, solvers(5), me);
         let state = Arc::new(Mutex::new(CoordinatorState::new()));
         register_miner(
             &state,
@@ -666,9 +742,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_order_that_leaves_the_index_is_forgotten() {
-        // 1 miner; 3 solvers incl. me; order 1 staged; then remove 1 from the open ids.
+        // 1 miner; 5 solvers incl. me; order 1 staged; then remove 1 from the open ids.
         let me = [0u8; 32];
-        let work = work_for(vec![scripted_order(1, 2)], solvers(3), me);
+        let work = work_for(vec![scripted_order(1, 2)], solvers(5), me);
         let state = Arc::new(Mutex::new(CoordinatorState::new()));
         register_miner(&state, "only", caps()).await;
         assert!(stage_mempool_orders(&work, &state).await);
@@ -676,7 +752,7 @@ mod tests {
         assert!(stage_mempool_orders(&work, &state).await);
         let st = state.lock().await;
         assert!(st.mempool_seen.is_empty());
-        assert!(st.mempool_in_flight.is_empty());
+        assert!(st.router.mempool_in_flight.is_empty());
     }
 
     struct IdleSink;
@@ -722,32 +798,37 @@ mod tests {
 
     #[tokio::test]
     async fn two_ready_miners_each_hold_one_order() {
-        // 2 miners; 3 solvers incl. me, so both orders are assigned; one pass.
+        // 2 miners; 5 solvers incl. me, so both orders are assigned; one pass.
         let me = [0u8; 32];
         let orders = vec![scripted_order(1, 2), scripted_order(2, 2)];
-        let work = work_for(orders, solvers(3), me);
+        let work = work_for(orders, solvers(5), me);
         let state = Arc::new(Mutex::new(CoordinatorState::new()));
         register_miner(&state, "b", caps()).await;
         register_miner(&state, "a", caps()).await;
         assert!(stage_mempool_orders(&work, &state).await);
         let st = state.lock().await;
-        let mut holders: Vec<&str> = st.mempool_in_flight.values().map(String::as_str).collect();
+        let mut holders: Vec<&str> = st
+            .router
+            .mempool_in_flight
+            .values()
+            .map(String::as_str)
+            .collect();
         holders.sort_unstable();
         assert_eq!(holders, vec!["a", "b"]);
     }
 
     #[tokio::test]
     async fn an_overloaded_reject_frees_the_slot_and_the_order_is_read_again() {
-        // 1 miner; 3 solvers incl. me; one open order.
+        // 1 miner; 5 solvers incl. me; one open order.
         let me = [0u8; 32];
-        let work = work_for(vec![scripted_order(1, 2)], solvers(3), me);
+        let work = work_for(vec![scripted_order(1, 2)], solvers(5), me);
         let state = Arc::new(Mutex::new(CoordinatorState::new()));
         register_miner(&state, "only", caps()).await;
         assert!(stage_mempool_orders(&work, &state).await);
         reject_staged(&state, "only", RejectReason::Overloaded).await;
         {
             let st = state.lock().await;
-            assert!(st.mempool_in_flight.is_empty(), "the slot is free");
+            assert!(st.router.mempool_in_flight.is_empty(), "the slot is free");
             assert!(
                 !st.mempool_seen.contains(&1),
                 "an overload can be staged again"
@@ -759,21 +840,21 @@ mod tests {
             work.chain.mempool_order_reads() > reads,
             "the next pass reads the order again"
         );
-        assert_eq!(state.lock().await.mempool_in_flight.len(), 1);
+        assert_eq!(state.lock().await.router.mempool_in_flight.len(), 1);
     }
 
     #[tokio::test]
     async fn a_malformed_reject_frees_the_slot_and_the_order_is_not_read_again() {
-        // 1 miner; 3 solvers incl. me; one open order.
+        // 1 miner; 5 solvers incl. me; one open order.
         let me = [0u8; 32];
-        let work = work_for(vec![scripted_order(1, 2)], solvers(3), me);
+        let work = work_for(vec![scripted_order(1, 2)], solvers(5), me);
         let state = Arc::new(Mutex::new(CoordinatorState::new()));
         register_miner(&state, "only", caps()).await;
         assert!(stage_mempool_orders(&work, &state).await);
         reject_staged(&state, "only", RejectReason::Malformed).await;
         {
             let st = state.lock().await;
-            assert!(st.mempool_in_flight.is_empty(), "the slot is free");
+            assert!(st.router.mempool_in_flight.is_empty(), "the slot is free");
             assert!(
                 st.mempool_seen.contains(&1),
                 "a malformed order stays decided"
@@ -786,14 +867,14 @@ mod tests {
             reads,
             "the next pass does not read the order"
         );
-        assert!(state.lock().await.mempool_in_flight.is_empty());
+        assert!(state.lock().await.router.mempool_in_flight.is_empty());
     }
 
     #[tokio::test]
     async fn a_rerouted_reject_points_the_slot_at_the_new_miner() {
         // 2 miners; one order lands on "a". A malformed reject moves it to "b".
         let me = [0u8; 32];
-        let work = work_for(vec![scripted_order(1, 2)], solvers(3), me);
+        let work = work_for(vec![scripted_order(1, 2)], solvers(5), me);
         let state = Arc::new(Mutex::new(CoordinatorState::new()));
         register_miner(&state, "b", caps()).await;
         register_miner(&state, "a", caps()).await;
@@ -802,6 +883,7 @@ mod tests {
             state
                 .lock()
                 .await
+                .router
                 .mempool_in_flight
                 .get(1u64.to_le_bytes().as_slice())
                 .map(String::as_str),
@@ -811,7 +893,8 @@ mod tests {
         {
             let st = state.lock().await;
             assert_eq!(
-                st.mempool_in_flight
+                st.router
+                    .mempool_in_flight
                     .get(1u64.to_le_bytes().as_slice())
                     .map(String::as_str),
                 Some("b")
@@ -821,5 +904,256 @@ mod tests {
         let reads = work.chain.mempool_order_reads();
         assert!(stage_mempool_orders(&work, &state).await);
         assert_eq!(work.chain.mempool_order_reads(), reads);
+    }
+
+    fn park_mempool(state: &mut CoordinatorState, miner: &str, id: u64, nodes: u32) {
+        let order = scripted_order(id, nodes);
+        assert!(
+            job_order_to_job(&order).is_some(),
+            "scripted order is a job"
+        );
+        let Some(job) = job_order_to_job(&order) else {
+            return;
+        };
+        assert!(state.router.stage_on(miner, job), "{miner} stages {id}");
+        let key = id.to_le_bytes().to_vec();
+        let _ = state
+            .router
+            .mempool_in_flight
+            .insert(key.clone(), miner.to_owned());
+        let _ = state.mempool_orders.insert(key, order_gates(&order));
+        let _ = state.mempool_seen.insert(id);
+    }
+
+    fn holds_one(state: &CoordinatorState, miner: &str, id: u64) -> bool {
+        state
+            .router
+            .mempool_in_flight
+            .get(id.to_le_bytes().as_slice())
+            .is_some_and(|holder| holder == miner)
+            && state.router.mempool_held(miner) == 1
+    }
+
+    /// Two miners, each already holding one 2-node mempool order.
+    async fn two_full_miners() -> Arc<Mutex<CoordinatorState>> {
+        let state = Arc::new(Mutex::new(CoordinatorState::new()));
+        register_miner(&state, "small", caps()).await;
+        register_miner(&state, "big", caps()).await;
+        let mut st = state.lock().await;
+        park_mempool(&mut st, "small", 1, 2);
+        park_mempool(&mut st, "big", 2, 2);
+        drop(st);
+        state
+    }
+
+    #[tokio::test]
+    async fn update_capabilities_does_not_stack_a_second_mempool_job() {
+        let state = two_full_miners().await;
+        {
+            let mut st = state.lock().await;
+            assert!(st.router.update_capabilities(
+                "small",
+                MinerCaps {
+                    max_nodes: 1,
+                    ..caps()
+                },
+            ));
+            st.apply_mempool_cap_drops();
+            assert!(holds_one(&st, "big", 2));
+            assert!(!st.mempool_seen.contains(&1));
+            assert_eq!(st.router.staged_len("small"), 0);
+            assert_eq!(st.router.staged_len("big"), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn next_job_does_not_stack_a_second_mempool_job() {
+        let state = two_full_miners().await;
+        state.lock().await.router.testing_set_max_nodes("small", 1);
+        let _ = service(&state).job_request("small", 1).await;
+        let st = state.lock().await;
+        assert!(holds_one(&st, "big", 2));
+        assert!(!st.mempool_seen.contains(&1));
+        assert_eq!(st.router.staged_len("big"), 1);
+    }
+
+    #[tokio::test]
+    async fn reclaim_does_not_stack_a_second_mempool_job() {
+        let state = two_full_miners().await;
+        let dispatched = {
+            let mut st = state.lock().await;
+            st.router.grant_credits("small", 1);
+            let job = st.router.next_job("small");
+            assert!(job.is_some(), "small had a staged order");
+            let Some(job) = job else {
+                return;
+            };
+            st.dispatch_inflight("small", job.clone());
+            job
+        };
+        assert_eq!(dispatched.job_id, 1u64.to_le_bytes());
+        {
+            let mut st = state.lock().await;
+            assert!(st.router.update_capabilities(
+                "small",
+                MinerCaps {
+                    max_nodes: 1,
+                    ..caps()
+                },
+            ));
+            st.apply_mempool_cap_drops();
+        }
+        state.reclaim("small").await;
+        let st = state.lock().await;
+        assert!(holds_one(&st, "big", 2));
+        assert!(!st.mempool_seen.contains(&1));
+        assert_eq!(st.router.staged_len("big"), 1);
+    }
+
+    #[tokio::test]
+    async fn retire_does_not_stack_a_second_mempool_job() {
+        let state = two_full_miners().await;
+        {
+            let mut st = state.lock().await;
+            st.router.grant_credits("small", 1);
+            let job = st.router.next_job("small");
+            assert!(job.is_some(), "small had a staged order");
+            let Some(job) = job else {
+                return;
+            };
+            st.dispatch_inflight("small", job);
+        }
+        state.retire("small").await;
+        let st = state.lock().await;
+        assert!(holds_one(&st, "big", 2));
+        assert!(!st.mempool_seen.contains(&1));
+        assert_eq!(st.router.staged_len("big"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_busy_small_miner_does_not_hide_a_later_order_from_an_idle_big_miner() {
+        // Prefix orders fit only the busy small miner. A later order fits the
+        // idle big miner. The second pass does not read the prefix again.
+        let me = [0u8; 32];
+        let solver_list = solvers(5);
+        let ranked = ids_by_rank(&me, &solver_list);
+        assert!(ranked.len() >= 6, "ids_by_rank returns 40 ids");
+        let prefix: Vec<u64> = ranked.iter().copied().take(4).collect();
+        let later = ranked.iter().copied().nth(4).unwrap_or(0);
+        let busy = ranked.iter().copied().nth(5).unwrap_or(0);
+        let mut orders = Vec::new();
+        for &id in &prefix {
+            orders.push(scripted_order(id, 8));
+        }
+        orders.push(scripted_order(later, 2));
+        orders.push(scripted_order(busy, 2));
+        let work = work_for(orders, solver_list, me);
+        let state = Arc::new(Mutex::new(CoordinatorState::new()));
+        register_miner(
+            &state,
+            "small",
+            MinerCaps {
+                max_nodes: 10,
+                ..caps()
+            },
+        )
+        .await;
+        register_miner(
+            &state,
+            "big",
+            MinerCaps {
+                max_nodes: 3,
+                ..caps()
+            },
+        )
+        .await;
+        {
+            let mut st = state.lock().await;
+            let _ = st.mempool_seen.insert(busy);
+            let _ = st
+                .router
+                .mempool_in_flight
+                .insert(busy.to_le_bytes().to_vec(), "small".to_owned());
+        }
+        assert!(stage_mempool_orders(&work, &state).await);
+        let reads = work.chain.mempool_order_reads();
+        {
+            let st = state.lock().await;
+            assert_eq!(reads, prefix.len() + 1, "the pass reads the later order");
+            for id in &prefix {
+                assert!(st.mempool_waiting.contains_key(id));
+                assert!(!st.mempool_seen.contains(id));
+            }
+            assert!(holds_one(&st, "big", later));
+            assert_eq!(
+                st.router
+                    .mempool_in_flight
+                    .get(later.to_le_bytes().as_slice())
+                    .map(String::as_str),
+                Some("big")
+            );
+        }
+        let mut still_open = prefix.clone();
+        still_open.push(busy);
+        work.chain.set_open_order_ids(still_open);
+        assert!(stage_mempool_orders(&work, &state).await);
+        assert_eq!(
+            work.chain.mempool_order_reads(),
+            reads,
+            "the prefix is not read again"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_waiting_list_leaves_the_next_order_unread() {
+        let me = [0u8; 32];
+        let solver_list = solvers(5);
+        let ranked = ids_by_rank(&me, &solver_list);
+        assert!(ranked.len() >= 21, "ids_by_rank returns 40 ids");
+        let busy = ranked.first().copied().unwrap_or(0);
+        let body: Vec<u64> = ranked.iter().copied().skip(1).take(20).collect();
+        let mut orders = vec![scripted_order(busy, 2)];
+        for &id in &body {
+            orders.push(scripted_order(id, 8));
+        }
+        let work = work_for(orders, solver_list, me);
+        let state = Arc::new(Mutex::new(CoordinatorState::new()));
+        register_miner(
+            &state,
+            "small",
+            MinerCaps {
+                max_nodes: 10,
+                ..caps()
+            },
+        )
+        .await;
+        register_miner(
+            &state,
+            "big",
+            MinerCaps {
+                max_nodes: 3,
+                ..caps()
+            },
+        )
+        .await;
+        {
+            let mut st = state.lock().await;
+            let _ = st.mempool_seen.insert(busy);
+            let _ = st
+                .router
+                .mempool_in_flight
+                .insert(busy.to_le_bytes().to_vec(), "small".to_owned());
+        }
+        assert!(stage_mempool_orders(&work, &state).await);
+        assert!(stage_mempool_orders(&work, &state).await);
+        let st = state.lock().await;
+        assert_eq!(st.mempool_waiting.len(), MEMPOOL_READS_PER_PASS);
+        let overflow = body
+            .iter()
+            .copied()
+            .nth(MEMPOOL_READS_PER_PASS)
+            .unwrap_or(0);
+        assert!(!st.mempool_waiting.contains_key(&overflow));
+        assert!(!st.mempool_seen.contains(&overflow));
     }
 }
