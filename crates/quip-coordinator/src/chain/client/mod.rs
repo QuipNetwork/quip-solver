@@ -59,9 +59,10 @@ pub struct RealChainClient {
     /// supply a browser transport in place of the native one.
     pub(in crate::chain) transport: Arc<dyn RpcTransport>,
     /// Whether the last RPC round-trip reached the validator. `None` before the
-    /// first call. Every RPC builds a fresh client (see `rpc_http` / `rpc_ws`),
-    /// so a per-call "connected" line would run to thousands an hour; this
-    /// tracks reachability so only the *transitions* are reported.
+    /// first call. The transport reconnects on its own after a dropped socket
+    /// (see `JsonrpseeTransport`) and RPCs run thousands an hour, so a
+    /// per-call "connected" line would flood the log; this tracks
+    /// reachability so only the *transitions* are reported.
     pub(in crate::chain) reachable: Mutex<Option<bool>>,
     /// Kind declared on `participate`. Derived from the miners this process starts.
     pub(in crate::chain) participate_kind: MinerKind,
@@ -84,7 +85,7 @@ impl RealChainClient {
             last_spin_spec: Mutex::new(None),
             topology: Mutex::new(None),
             tx_context: Mutex::new(None),
-            transport: Arc::new(JsonrpseeTransport),
+            transport: Arc::new(JsonrpseeTransport::default()),
             reachable: Mutex::new(None),
             participate_kind,
             registered_solver: Mutex::new(None),
