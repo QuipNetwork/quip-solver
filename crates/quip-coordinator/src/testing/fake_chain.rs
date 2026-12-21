@@ -684,7 +684,9 @@ impl ChainClient for FakeChain {
             reason = "test double; Mutex poison is a test failure"
         )]
         {
-            Ok(self.open_ids.lock().unwrap().clone())
+            let mut ids = self.open_ids.lock().unwrap().clone();
+            ids.sort_unstable();
+            Ok(ids)
         }
     }
 
@@ -966,5 +968,42 @@ impl SyncSource for FakeChain {
                 .clone()
                 .map_err(ChainError::Unavailable)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FakeChain;
+    use crate::chain::ChainClient;
+    use crate::types::snapshot::{MiningSnapshot, TARGET_PROOF_BLOCKS};
+
+    fn snapshot() -> MiningSnapshot {
+        MiningSnapshot {
+            head_hash: [0; 32],
+            last_proof_block_hash: [7; 32],
+            topology_hash: vec![9; 32],
+            nodes: vec![0, 1],
+            edges: vec![(0, 1)],
+            allowed_h_milli: vec![0],
+            allowed_j_milli: vec![1000],
+            allowed_spin_milli: vec![-1000, 1000],
+            min_solutions: 1,
+            max_energy_milli: 0,
+            min_diversity_milli: 0,
+            block_number: 1,
+            spec_version: 117,
+            target_proof_blocks: TARGET_PROOF_BLOCKS,
+            family: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn open_order_ids_come_back_sorted() {
+        let chain = FakeChain::new(snapshot(), None);
+        chain.set_open_order_ids(vec![3, 1, 2]);
+        assert_eq!(
+            chain.fetch_open_order_ids().await.expect("ids"),
+            vec![1, 2, 3]
+        );
     }
 }

@@ -9,7 +9,7 @@ use crate::miner::session::stream::shutdown_msg;
 use crate::types::topology::Topology;
 use quip_proto::v1::{coord_msg, Capabilities};
 use quip_protocol::session::PROTOCOL_VERSION;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -111,10 +111,17 @@ pub struct CoordinatorState {
     /// `miner_id` to its backend label (`CPU`, `GPU-CUDA`). Seeded from the
     /// launch plan so the session can stamp every attempt.
     pub miner_types: HashMap<String, String>,
-    /// Mempool order id to the gates its result must clear. The feeder stages
-    /// an order only while its id is absent, so each order is answered once;
-    /// a transient submit failure removes the id to stage it again.
+    /// Mempool order id to the gates its result must clear. A transient submit
+    /// failure removes the id so the feeder can stage the order again.
     pub mempool_orders: HashMap<Vec<u8>, crate::coordinator::scoring::validate::QualityGates>,
+    /// Ids already read and decided: staged, closed, expired, excluded, or unfit.
+    pub mempool_seen: HashSet<u64>,
+    /// Ids that no connected miner could take. Cleared when [`Router::caps_epoch`] changes.
+    pub mempool_unfit: HashSet<u64>,
+    /// [`Router::caps_epoch`] value last applied to [`Self::mempool_unfit`].
+    pub mempool_unfit_epoch: u64,
+    /// Staged order ids that have not settled. One id holds one miner slot.
+    pub mempool_in_flight: HashSet<Vec<u8>>,
     /// The calibration miners that list the `calibrate` feature receive before
     /// their first job. Set once at startup, before any session starts.
     /// `None` turns calibration off.
@@ -152,6 +159,10 @@ impl CoordinatorState {
             last_proof_block_hash: String::new(),
             miner_types: HashMap::new(),
             mempool_orders: HashMap::new(),
+            mempool_seen: HashSet::new(),
+            mempool_unfit: HashSet::new(),
+            mempool_unfit_epoch: 0,
+            mempool_in_flight: HashSet::new(),
             calibration: None,
         }
     }
@@ -322,6 +333,24 @@ impl CoordinatorState {
         }
         true
     }
+
+    /// Drop `order_id`'s miner slot. `restage` also forgets the read, so a
+    /// later pass can take the order again.
+    pub(crate) fn release_mempool_slot(&mut self, order_id: &[u8], restage: bool) {
+        let _ = self.mempool_in_flight.remove(order_id);
+        if !restage {
+            return;
+        }
+        let Some(id) = mempool_order_key(order_id) else {
+            return;
+        };
+        let _ = self.mempool_seen.remove(&id);
+    }
+}
+
+fn mempool_order_key(order_id: &[u8]) -> Option<u64> {
+    let bytes = <[u8; 8]>::try_from(order_id).ok()?;
+    Some(u64::from_le_bytes(bytes))
 }
 
 impl Default for CoordinatorState {
@@ -355,7 +384,13 @@ impl crate::miner::SessionGate for Arc<Mutex<CoordinatorState>> {
         let mut st = self.lock().await;
         let jobs = st.reclaim_miner(miner_id);
         for job in jobs {
-            let _ = st.router.route(job);
+            let job_id = job.job_id.clone();
+            if st.router.route(job).is_none() {
+                // The order is no longer on a miner. Free the slot. Leave the
+                // read in place, matching the old rule that a failed reclaim
+                // does not stage the order again.
+                st.release_mempool_slot(&job_id, false);
+            }
         }
     }
     async fn retire(&self, miner_id: &str) {
@@ -367,6 +402,7 @@ impl crate::miner::SessionGate for Arc<Mutex<CoordinatorState>> {
                 continue;
             }
             if st.mempool_orders.remove(&job_id).is_some() {
+                st.release_mempool_slot(&job_id, true);
                 tracing::warn!(
                     miner = %miner_id,
                     job = %crate::types::hex::hex_encode(&job_id),

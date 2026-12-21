@@ -15,7 +15,7 @@ mod queue;
 use queue::{reject_reason_name, DropLog, MinerQueue, DROP_LOG_INTERVAL};
 
 /// Capability envelope from the latest accepted miner advertisement.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MinerCaps {
     /// Backend name.
     pub backend: String,
@@ -232,6 +232,8 @@ pub struct Router {
     /// Miners calibrating now. They get no job until calibration ends, and
     /// the credits they grant meanwhile keep counting.
     calibrating: HashSet<String>,
+    /// Moves when a miner registers, retires, or its capabilities change.
+    caps_epoch: u64,
 }
 
 impl Router {
@@ -286,6 +288,22 @@ impl Router {
                 );
             }
         }
+        self.caps_epoch = self.caps_epoch.saturating_add(1);
+    }
+
+    /// Miner-set generation. The feeder retries unfit orders when this moves.
+    #[must_use]
+    pub fn caps_epoch(&self) -> u64 {
+        self.caps_epoch
+    }
+
+    /// Registered miners that are not calibrating.
+    #[must_use]
+    pub fn ready_miner_count(&self) -> usize {
+        self.miners
+            .keys()
+            .filter(|id| !self.calibrating.contains(id.as_str()))
+            .count()
     }
 
     /// Hold every job back from `miner_id` while it calibrates. Its staged
@@ -384,6 +402,7 @@ impl Router {
         let Some(q) = self.miners.get_mut(miner_id) else {
             return false;
         };
+        let changed = q.caps != caps;
         q.caps = caps;
         q.unsupported_kinds.clear();
         q.rejected_families.clear();
@@ -396,6 +415,9 @@ impl Router {
             } else {
                 let _ = self.route_excluding(job, Some(miner_id), true);
             }
+        }
+        if changed {
+            self.caps_epoch = self.caps_epoch.saturating_add(1);
         }
         true
     }
@@ -625,9 +647,11 @@ impl Router {
     /// queue. An unknown id returns an empty list.
     pub fn remove_miner(&mut self, miner_id: &str) -> Vec<Job> {
         let _ = self.calibrating.remove(miner_id);
-        self.miners
-            .remove(miner_id)
-            .map_or_else(Vec::new, |q| q.staged.into_iter().collect())
+        let Some(queue) = self.miners.remove(miner_id) else {
+            return Vec::new();
+        };
+        self.caps_epoch = self.caps_epoch.saturating_add(1);
+        queue.staged.into_iter().collect()
     }
 
     /// Capability envelope for a registered miner, if any.
@@ -1055,6 +1079,30 @@ mod tests {
         r.reset_round_salts();
         assert_eq!(r.round_salts("lease"), 0);
         assert_eq!(r.round_salts("unknown"), 0);
+    }
+
+    /// A registration, a real capability change, and a retirement each move
+    /// the epoch. The same envelope, and removing an unknown id, do not.
+    #[test]
+    fn caps_epoch_moves_when_the_miner_set_or_its_caps_change() {
+        let mut router = Router::new();
+        assert_eq!(router.caps_epoch(), 0);
+        router.register_miner("a", caps_ising());
+        assert_eq!(router.caps_epoch(), 1);
+        assert!(router.update_capabilities("a", caps_ising()));
+        assert_eq!(
+            router.caps_epoch(),
+            1,
+            "the same caps do not move the epoch"
+        );
+        let mut bigger = caps_ising();
+        bigger.max_nodes = 2;
+        assert!(router.update_capabilities("a", bigger));
+        assert_eq!(router.caps_epoch(), 2);
+        assert!(router.remove_miner("missing").is_empty());
+        assert_eq!(router.caps_epoch(), 2, "an unknown id is not a retirement");
+        let _ = router.remove_miner("a");
+        assert_eq!(router.caps_epoch(), 3);
     }
 
     /// Removing a miner drops its entry and hands back its staged queue; the

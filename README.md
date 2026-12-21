@@ -114,8 +114,9 @@ offline. Three milestones:
 - **M2, proof submit:** register `//Alice`, solve the PoW Ising locally, and
   submit a `QuantumPow.submit_proof` extrinsic. Assert on-chain acceptance.
 - **M3, mempool decode:** propose a `QuantumComputeMempool` job order, then
-  confirm `fetch_mempool_orders` discovers its `order_id` from the head-block
-  `JobProposed` event, storage-reads `JobOrders(order_id)`, and builds a Job.
+  confirm `fetch_open_order_ids` lists its `order_id`,
+  `fetch_mempool_orders_by_id` storage-reads `JobOrders(order_id)`, and the
+  client builds a Job.
 
 Start a local devnet from the chain repo
 ([quip-validator](https://gitlab.com/quip.network/quip-validator)) with

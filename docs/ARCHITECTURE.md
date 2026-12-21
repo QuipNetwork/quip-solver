@@ -108,8 +108,8 @@ each one.
 Every chain interaction sits in `crates/quip-coordinator/src/chain/` behind the
 `ChainClient` trait (`chain/mod.rs`). Its core methods are
 `fetch_mining_snapshot` and `submit_proof` for proof-of-work, and
-`ensure_solver_registered`, `fetch_mempool_orders`, and `submit_solution` for
-mempool orders. Two types
+`ensure_solver_registered`, `fetch_open_order_ids`,
+`fetch_mempool_orders_by_id`, and `submit_solution` for mempool orders. Two types
 provide it: `RealChainClient` over Substrate JSON-RPC (`chain/client/mod.rs`)
 and `FakeChain` for tests (`testing/fake_chain.rs`). The JSON-RPC transport is
 `jsonrpsee`, wrapped in `chain/client/jsonrpsee.rs`. The module owns

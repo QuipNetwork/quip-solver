@@ -189,10 +189,15 @@ Production mining uses the `ChainClient` trait in `chain/mod.rs`.
   `DefaultTopology` when the caller names no topology. The client keeps the
   last topology it read through `topology_meta` and reads again only when the
   hash changes, because a topology never changes under its hash.
-- `fetch_mempool_orders` — open mempool orders eligible for the signing account.
-  A Bid admits the account when its account list or registered solver type
-  matches. An absent or empty list contributes no match. The client skips
-  excluded orders before the feeder records or stages them.
+- `fetch_open_order_ids` — the open mempool order ids at the head, in
+  ascending order. This read does not load `JobOrders`.
+- `fetch_mempool_orders_by_id` — the `JobOrders` rows for those ids. The
+  rows follow the id list. A Bid admits the signing account when its account
+  list or its registered solver type matches. An absent or empty list
+  contributes no match. A missing, closed, expired, or excluded order is
+  `None`.
+- `fetch_solver_accounts` — the accounts registered in
+  `QuantumComputeMempool.Solvers`.
 - `submit_proof` — hybrid-sign and submit a proof extrinsic, then classify the
   receipt.
 - `declare_participation` — hybrid-sign and submit
@@ -479,6 +484,35 @@ Later Bid checks reuse it. A Bid check with no cached registration reads
 uncached. Read and decode errors leave the feeder free to retry. Open discovery
 needs no type read. The feeder requires registration before staging any order.
 Restart the coordinator after another process changes its solver registration.
+
+### Mempool assignment
+
+Each block, the feeder lists `OpenOrders` and the registered solver accounts.
+It ranks the solvers for each open order. It takes an order when this
+coordinator is one of the top 3. It leaves every other order unread. Every
+coordinator computes the same rank, so the coordinators do not talk to each
+other.
+
+The feeder holds at most one mempool order for each connected miner that is
+not calibrating. It skips an order that no connected miner can take. It does
+not read that order again until the miner set or a miner's capabilities
+change. One pass reads at most 16 orders.
+
+Other solver implementations match this rule:
+
+1. Copy the solver accounts. Sort them in ascending byte order and remove
+   duplicates. `n` is that length. `k` is the smaller of 3 and `n`.
+2. For each `i` from 0 through `k - 1`, build one hash input. The input is
+   the domain `quip/mempool-assign/v1`, then the order id as 8 little-endian
+   bytes, then `i` as 4 little-endian bytes. The hash is BLAKE2b-256 with no
+   key. Read the first 8 bytes as a little-endian integer `r`. Swap the
+   solver at `i` with the solver at `i + (r mod (n - i))`.
+3. The first `k` solvers are the assignees, in that order.
+
+With 3 solvers or fewer, the rule assigns every order to every solver.
+
+If every assignee is offline, or if none of them can fit the order, that
+order stays unserved. The rank list stops at 3 solvers.
 
 ### Adaptive staging window
 

@@ -822,7 +822,7 @@ async fn devnet_mempool_job_proposed_end_to_end() {
     assert_eq!(order.h_milli, ising.h_values, "h_values mismatch");
     assert_eq!(order.j_milli, ising.j_values, "j_values mismatch");
     println!(
-        "M3 PASS: propose_job(order_id={expected_oid}) -> JobProposed discovered at head; \
+        "M3 PASS: propose_job(order_id={expected_oid}) -> open order listed at head; \
          JobOrders storage decoded + Job built (nodes={} edges={})",
         order.nodes.len(),
         order.edges.len()

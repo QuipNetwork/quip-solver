@@ -443,6 +443,7 @@ pub(crate) async fn submit_mempool_result<R: ResultSink + ?Sized>(
     let order = crate::types::hex::hex_encode(&job.job_id);
     let gates = state.lock().await.mempool_orders.get(&job.job_id).copied();
     let (Some(ising), Some(gates)) = (job.ising.as_ref(), gates) else {
+        state.lock().await.release_mempool_slot(&job.job_id, false);
         tracing::warn!(order = %order, "mempool result has no problem or no staged order; dropping");
         return;
     };
@@ -456,6 +457,7 @@ pub(crate) async fn submit_mempool_result<R: ResultSink + ?Sized>(
             min_diversity_milli = gates.min_diversity_milli,
             "mempool result misses the order's gates; not submitting"
         );
+        state.lock().await.release_mempool_slot(&job.job_id, false);
         return;
     }
     let proof = Proof {
@@ -480,22 +482,150 @@ pub(crate) async fn submit_mempool_result<R: ResultSink + ?Sized>(
         topology_hash: Vec::new(),
     };
     match sink.submit_solution(&proof).await.map(|r| r.action) {
-        Ok(SubmitAction::Success) => tracing::info!(
-            order = %order,
-            best_energy_milli = proof.best_energy_milli,
-            rows = proof.solutions.len(),
-            "mempool solution submitted"
-        ),
+        Ok(SubmitAction::Success) => {
+            tracing::info!(
+                order = %order,
+                best_energy_milli = proof.best_energy_milli,
+                rows = proof.solutions.len(),
+                "mempool solution submitted"
+            );
+            state.lock().await.release_mempool_slot(&job.job_id, false);
+        }
         Ok(SubmitAction::StopRoundStale | SubmitAction::StopFatal) => {
             tracing::warn!(order = %order, "mempool solution refused; not retrying this order");
+            state.lock().await.release_mempool_slot(&job.job_id, false);
         }
         Ok(SubmitAction::Retry) => {
             tracing::warn!(order = %order, "mempool solution not delivered; staging the order again");
-            let _ = state.lock().await.mempool_orders.remove(&job.job_id);
+            let mut st = state.lock().await;
+            let _ = st.mempool_orders.remove(&job.job_id);
+            st.release_mempool_slot(&job.job_id, true);
         }
         Err(e) => {
             tracing::warn!(order = %order, error = %e, "mempool solution not delivered; staging the order again");
-            let _ = state.lock().await.mempool_orders.remove(&job.job_id);
+            let mut st = state.lock().await;
+            let _ = st.mempool_orders.remove(&job.job_id);
+            st.release_mempool_slot(&job.job_id, true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::submit_mempool_result;
+    use crate::coordinator::producer::job_order_to_job;
+    use crate::coordinator::scoring::validate::QualityGates;
+    use crate::coordinator::state::CoordinatorState;
+    use crate::coordinator::ResultSink;
+    use crate::types::order::{JobMode, JobOrder};
+    use crate::types::proof::{Proof, SubmitAction, SubmitReceipt};
+    use async_trait::async_trait;
+    use quip_proto::v1::Solution;
+    use quip_protocol::wire::encode_spins_packed;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    fn order_job(id: u64) -> quip_proto::v1::Job {
+        let order = JobOrder {
+            order_id: id.to_le_bytes().to_vec(),
+            mode: JobMode::Open,
+            nodes: vec![0, 1],
+            edges: vec![(0, 1)],
+            h_milli: vec![0, 0],
+            j_milli: vec![0],
+            min_energy_milli: None,
+            min_diversity_milli: None,
+            min_solutions: None,
+            deadline_ms: 0,
+        };
+        job_order_to_job(&order).expect("two-node order")
+    }
+
+    fn gates() -> QualityGates {
+        QualityGates {
+            min_energy_milli: i64::MAX,
+            min_diversity_milli: 0,
+            min_solutions: 1,
+        }
+    }
+
+    fn solution() -> Solution {
+        Solution {
+            values: vec![],
+            spins: encode_spins_packed(&[1, 1]),
+            energy_milli: 0,
+        }
+    }
+
+    struct ScriptedSink {
+        result: Mutex<Result<SubmitReceipt, String>>,
+    }
+
+    #[async_trait]
+    impl ResultSink for ScriptedSink {
+        async fn submit_proof(&self, _proof: &Proof) -> Result<SubmitReceipt, String> {
+            Err("unused".to_owned())
+        }
+
+        async fn submit_solution(&self, _proof: &Proof) -> Result<SubmitReceipt, String> {
+            self.result.lock().await.clone()
+        }
+    }
+
+    async fn stage_slot(state: &Arc<Mutex<CoordinatorState>>, id: u64) {
+        let mut st = state.lock().await;
+        let bytes = id.to_le_bytes().to_vec();
+        let _ = st.mempool_orders.insert(bytes.clone(), gates());
+        let _ = st.mempool_in_flight.insert(bytes);
+        let _ = st.mempool_seen.insert(id);
+    }
+
+    #[tokio::test]
+    async fn a_settled_mempool_order_frees_its_slot() {
+        let outcomes = [
+            Ok(SubmitAction::Success),
+            Ok(SubmitAction::Retry),
+            Ok(SubmitAction::StopRoundStale),
+            Ok(SubmitAction::StopFatal),
+            Err("transport down".to_owned()),
+        ];
+        for outcome in outcomes {
+            let restage = matches!(outcome, Ok(SubmitAction::Retry) | Err(_));
+            let state = Arc::new(Mutex::new(CoordinatorState::new()));
+            stage_slot(&state, 7).await;
+            let sink = ScriptedSink {
+                result: Mutex::new(outcome.map(SubmitReceipt::action_only)),
+            };
+            let job = order_job(7);
+            submit_mempool_result(&sink, &state, &job, &[solution()], 0).await;
+            let st = state.lock().await;
+            assert!(
+                !st.mempool_in_flight.contains(7u64.to_le_bytes().as_slice()),
+                "in flight after {restage}"
+            );
+            assert_eq!(st.mempool_seen.contains(&7), !restage);
+            assert_eq!(
+                st.mempool_orders
+                    .contains_key(7u64.to_le_bytes().as_slice()),
+                !restage
+            );
+        }
+
+        let state = Arc::new(Mutex::new(CoordinatorState::new()));
+        stage_slot(&state, 7).await;
+        let sink = ScriptedSink {
+            result: Mutex::new(Ok(SubmitReceipt::action_only(SubmitAction::Success))),
+        };
+        let job = order_job(7);
+        submit_mempool_result(&sink, &state, &job, &[], 0).await;
+        let st = state.lock().await;
+        assert!(
+            st.mempool_in_flight.is_empty(),
+            "a gate miss ends the order"
+        );
+        assert!(
+            st.mempool_seen.contains(&7),
+            "a gate miss is not staged again"
+        );
     }
 }
