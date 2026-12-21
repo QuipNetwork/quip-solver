@@ -152,6 +152,9 @@ use serde_json::Value;
 use sp_core::crypto::Ss58Codec;
 use sp_core::Pair as _;
 
+/// Longest a transaction watch may wait for inclusion: 20 blocks at 6 s.
+pub(crate) const TX_WATCH_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(2);
+
 impl RealChainClient {
     pub(in crate::chain) fn pair(&self) -> Result<HybridPair, ChainError> {
         let mut guard = self
@@ -306,7 +309,16 @@ impl RealChainClient {
             Err(e) => return Err(e),
         };
 
-        while let Some(item) = stream.next().await {
+        let deadline = tokio::time::Instant::now() + TX_WATCH_TIMEOUT;
+        loop {
+            let next = tokio::time::timeout_at(deadline, stream.next())
+                .await
+                .map_err(|_| {
+                    ChainError::Unavailable(
+                        "transaction watch timed out after 120s without inclusion".into(),
+                    )
+                })?;
+            let Some(item) = next else { break };
             let value = item?;
             match parse_tx_status(&value) {
                 TxStatus::InBlock(block) | TxStatus::Finalized(block) => {
@@ -675,5 +687,63 @@ mod state_tests {
         ] {
             assert_eq!(classify_state_outcome(included, won), expected, "{label}");
         }
+    }
+
+    /// Transport that answers the signing context and then never reports
+    /// any transaction status.
+    struct SilentWatch;
+
+    #[async_trait::async_trait]
+    impl crate::chain::client::transport::RpcTransport for SilentWatch {
+        async fn request(
+            &self,
+            _url: &str,
+            method: &str,
+            _params: Value,
+        ) -> Result<Value, ChainError> {
+            match method {
+                "system_accountNextIndex" => Ok(serde_json::json!(0)),
+                "chain_getBlockHash" => Ok(Value::String(hex_encode(&[7u8; 32]))),
+                "state_getRuntimeVersion" => Ok(serde_json::json!({
+                    "specVersion": 120,
+                    "transactionVersion": 1,
+                })),
+                other => Err(ChainError::Unavailable(format!("unexpected {other}"))),
+            }
+        }
+
+        async fn subscribe(
+            &self,
+            _url: &str,
+            _sub: &str,
+            _params: Value,
+            _unsub: &str,
+        ) -> Result<futures::stream::BoxStream<'static, Result<Value, ChainError>>, ChainError>
+        {
+            Ok(Box::pin(futures::stream::pending()))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_watch_times_out() {
+        let client = RealChainClient::with_transport(
+            vec!["ws://scripted".to_string()],
+            format!("0x{}", "11".repeat(32)),
+            crate::types::miner::MinerKind::QpuDwave,
+            std::sync::Arc::new(SilentWatch),
+        );
+        let Err(err) = client
+            .submit_signed_call(
+                &[0u8; 4],
+                Confirmation::SolverRegistered { account: [0; 32] },
+            )
+            .await
+        else {
+            panic!("a silent watch must time out");
+        };
+        assert!(
+            matches!(err, ChainError::Unavailable(ref m) if m.contains("timed out")),
+            "{err}"
+        );
     }
 }
