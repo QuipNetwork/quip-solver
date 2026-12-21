@@ -2,9 +2,10 @@
 //!
 //! The transport keeps one WebSocket client per validator URL and sends every
 //! request to that URL over it. A client that reports itself disconnected is
-//! replaced on the next call. A request that fails with a transport error
-//! evicts its client, so a dropped socket costs one call and the next call
-//! connects again. HTTP requests and subscriptions still open their own client.
+//! replaced on the next call. A request that fails with any error other than a
+//! JSON-RPC error reply, including a request timeout, evicts its client, so a
+//! dropped socket costs one call and the next call connects again. HTTP
+//! requests and subscriptions still open their own client.
 
 use crate::chain::client::transport::{BoxStream, RpcTransport};
 use crate::chain::ChainError;
@@ -89,8 +90,9 @@ fn rpc_params_from_value(params: Value) -> jsonrpsee::core::params::ArrayParams 
 /// Native transport over jsonrpsee.
 ///
 /// It keeps one WebSocket client per validator URL. A client is replaced when
-/// it reports itself disconnected, or evicted when a request on it fails with a
-/// transport error. A JSON-RPC error from the node keeps the client.
+/// it reports itself disconnected, or evicted when a request on it fails with
+/// any error other than a JSON-RPC error reply, including a request timeout.
+/// A JSON-RPC error reply from the node keeps the client.
 #[derive(Default)]
 pub struct JsonrpseeTransport {
     ws: tokio::sync::Mutex<HashMap<String, Arc<WsClient>>>,
@@ -211,31 +213,33 @@ mod tests {
     use jsonrpsee::ConnectionId;
     use std::net::SocketAddr;
 
-    /// Serve one method, `conn_id`, that returns the id of the caller's
-    /// connection. Two calls on one socket return the same id.
-    async fn serve(addr: SocketAddr) -> std::io::Result<(SocketAddr, ServerHandle)> {
+    /// Serve one method, `conn_id`, that returns `base` plus the id of the
+    /// caller's connection. Two calls on one socket return the same value, and
+    /// servers with different `base` values never return the same value.
+    async fn serve(addr: SocketAddr, base: usize) -> std::io::Result<(SocketAddr, ServerHandle)> {
         let server = Server::builder().build(addr).await?;
         let bound = server.local_addr()?;
-        let mut module = RpcModule::new(());
+        let mut module = RpcModule::new(base);
         let _ = module
-            .register_method("conn_id", |_params, _ctx, ext| {
-                ext.get::<ConnectionId>().map_or(usize::MAX, |id| id.0)
+            .register_method("conn_id", |_params, base, ext| {
+                ext.get::<ConnectionId>()
+                    .map_or(usize::MAX, |id| base.saturating_add(id.0))
             })
             .expect("register conn_id");
         Ok((bound, server.start(module)))
     }
 
     async fn start_server() -> (String, ServerHandle) {
-        let (addr, handle) = serve(SocketAddr::from(([127, 0, 0, 1], 0)))
+        let (addr, handle) = serve(SocketAddr::from(([127, 0, 0, 1], 0)), 0)
             .await
             .expect("start server");
         (format!("ws://{addr}"), handle)
     }
 
-    /// Start a server on the port of `url`. The old listener may hold the port
-    /// for a moment after it stops, so retry the bind up to ten times, 50 ms
-    /// apart (500 ms in total).
-    async fn start_server_on(url: &str) -> ServerHandle {
+    /// Start a server on the port of `url`, with connection values from
+    /// `base`. The old listener may hold the port for a moment after it stops,
+    /// so retry the bind up to ten times, 50 ms apart (500 ms in total).
+    async fn start_server_on(url: &str, base: usize) -> ServerHandle {
         let port: u16 = url
             .rsplit(':')
             .next()
@@ -244,7 +248,7 @@ mod tests {
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
         let mut last_err = None;
         for _ in 0..10 {
-            match serve(addr).await {
+            match serve(addr, base).await {
                 Ok((_, handle)) => return handle,
                 Err(e) => last_err = Some(e),
             }
@@ -274,25 +278,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_json_rpc_error_keeps_the_connection() {
+        let (url, _handle) = start_server().await;
+        let transport = JsonrpseeTransport::default();
+        let before = transport
+            .request(&url, "conn_id", Value::Array(vec![]))
+            .await
+            .expect("before");
+        let refused = transport
+            .request(&url, "no_such_method", Value::Array(vec![]))
+            .await;
+        assert!(refused.is_err(), "an unregistered method is an error reply");
+        let after = transport
+            .request(&url, "conn_id", Value::Array(vec![]))
+            .await
+            .expect("after");
+        assert_eq!(before, after);
+    }
+
+    #[tokio::test]
     async fn a_dropped_connection_is_replaced_on_the_next_call() {
         let (url, handle) = start_server().await;
         let transport = JsonrpseeTransport::default();
-        let _ = transport
+        let before = transport
             .request(&url, "conn_id", Value::Array(vec![]))
             .await
-            .expect("first");
+            .expect("before");
         handle.stop().expect("stop");
         handle.stopped().await;
-        // Keep the handle: dropping a ServerHandle stops its server.
-        let _server = start_server_on(&url).await; // same port
-                                                   // At most one call may fail while the dead client is evicted.
-        let first = transport
+        // Keep the handle: dropping a ServerHandle stops its server. The new
+        // server listens on the same port.
+        let _server = start_server_on(&url, 1_000).await;
+        // At most one call may fail while the dead client is evicted.
+        let _first = transport
             .request(&url, "conn_id", Value::Array(vec![]))
             .await;
-        let second = transport
+        let after = transport
             .request(&url, "conn_id", Value::Array(vec![]))
-            .await;
-        assert!(first.is_ok() || second.is_ok());
-        assert!(second.is_ok(), "the call after an eviction must reconnect");
+            .await
+            .expect("the call after an eviction must reconnect");
+        assert_ne!(before, after, "the call runs on a new connection");
     }
 }

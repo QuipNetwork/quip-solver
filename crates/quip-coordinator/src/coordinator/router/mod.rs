@@ -216,8 +216,7 @@ fn maximum_degree(edges: impl Iterator<Item = (u32, u32)>) -> u32 {
     degrees.values().copied().max().unwrap_or(0)
 }
 
-/// Mempool orders one miner holds at a time, staged or dispatched.
-/// Mempool orders one miner may hold at once, staged or dispatched.
+/// Most mempool orders one miner may hold at once, staged or dispatched.
 pub(crate) const MEMPOOL_SLOTS_PER_MINER: usize = 1;
 
 /// Routes jobs to miners by capability, stages them, and gates dispatch on credits.
@@ -409,9 +408,10 @@ impl Router {
     /// Stage `job` on a capable miner other than `exclude`.
     ///
     /// A job in [`Self::mempool_in_flight`] lands only on a miner under
-    /// [`MEMPOOL_SLOTS_PER_MINER`]. When capable miners exist and every one of
-    /// them is at that cap, the id is recorded for [`Self::take_mempool_cap_drops`]
-    /// and the job is not parked.
+    /// [`MEMPOOL_SLOTS_PER_MINER`]. When no miner takes it, because no miner is
+    /// capable or every capable miner is at that cap, the id is recorded for
+    /// [`Self::take_mempool_cap_drops`] and the job is not parked. The feeder
+    /// can read the order from the chain again.
     fn route_excluding(
         &mut self,
         job: Job,
@@ -431,7 +431,6 @@ impl Router {
         capable.sort_by(|a, b| {
             (self.calibrating.contains(a), a).cmp(&(self.calibrating.contains(b), b))
         });
-        let has_capable = !capable.is_empty();
         let chosen = if tracked {
             capable
                 .into_iter()
@@ -454,9 +453,9 @@ impl Router {
             }
         }
         let job = pending?;
-        if tracked && has_capable {
-            // A capable miner exists and every one of them is at the cap.
-            // The caller clears the read. The job is not parked.
+        if tracked {
+            // No miner takes the mempool job. The caller clears the read.
+            // The job is not parked.
             self.mempool_cap_drops.push(job_id);
             return None;
         }
@@ -608,6 +607,9 @@ impl Router {
     /// same miner fails again, and since the rejection grants its own replacement
     /// credit it would loop forever with a single miner. If no other miner can
     /// take it, the job lands in `unroutable` (dropped) rather than spinning.
+    /// A mempool job is not parked: its slot frees. When only the rejecting
+    /// miner could take it, the read is forgotten for an
+    /// [`RejectReason::Overloaded`] reject and kept for any other reason.
     pub fn on_reject(&mut self, miner_id: &str, job: Job, reason: i32) {
         if let Some(q) = self.miners.get_mut(miner_id) {
             // A family refusal covers that case only, so the miner keeps its
@@ -629,10 +631,20 @@ impl Router {
             }
         }
         let overloaded = reason == RejectReason::Overloaded as i32;
+        let job_id = job.job_id.clone();
+        let alternative = self
+            .miners
+            .keys()
+            .any(|id| id != miner_id && self.is_capable(id, &job));
         if self
             .route_excluding(job, Some(miner_id), !overloaded)
             .is_none()
         {
+            if !overloaded && !alternative {
+                // Only the rejecting miner could take this mempool job, and
+                // the reject is deterministic. The read stays recorded.
+                self.mempool_cap_drops.retain(|id| id != &job_id);
+            }
             tracing::debug!(
                 miner = %miner_id,
                 reason = %reject_reason_name(reason),

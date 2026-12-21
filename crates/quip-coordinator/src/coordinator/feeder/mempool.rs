@@ -1,6 +1,6 @@
 //! Mempool staging: orders assigned to this solver, up to free miner capacity.
 
-use crate::coordinator::feeder::assign::assignment_rank;
+use crate::coordinator::feeder::assign::SortedSolvers;
 use crate::coordinator::producer::job_order_to_job;
 use crate::coordinator::scoring::validate::QualityGates;
 use crate::coordinator::state::CoordinatorState;
@@ -46,8 +46,10 @@ fn order_gates(order: &JobOrder) -> QualityGates {
 /// until the miner set or its capabilities change. An order that fits only
 /// miners who already hold one is stored, up to [`MEMPOOL_READS_PER_PASS`]
 /// orders, and is not read again. The next pass places a stored order that
-/// now has room before it reads a new order. A full list leaves the next
-/// such order unread.
+/// now has room before it reads a new order. When the list is full, such an
+/// order is deferred: it is not read again until a mempool slot frees or the
+/// miner set or its capabilities change. A stored order whose deadline has
+/// passed is dropped.
 ///
 /// Returns whether the pass finished. `false` means no miner was ready, or a
 /// read failed. A full coordinator still lists open ids, so an order that has
@@ -73,7 +75,7 @@ pub(super) async fn stage_mempool_orders<W: WorkSource + ?Sized>(
         if st.router.ready_miner_count() == 0 {
             return false;
         }
-        let _ = admit_waiting(&mut st);
+        let _ = admit_waiting(&mut st, now_unix_ms());
         open_slots(&st)
     };
     if free == 0 {
@@ -87,15 +89,20 @@ pub(super) async fn stage_mempool_orders<W: WorkSource + ?Sized>(
         }
     };
     let me = work.solver_account();
-    let mut queue = {
+    if !solvers.iter().any(|account| account == &me) {
+        tracing::debug!("feeder: this coordinator is not a registered mempool solver");
+        return true;
+    }
+    let skip: HashSet<u64> = {
         let st = state.lock().await;
-        if !solvers.iter().any(|account| account == &me) {
-            tracing::debug!("feeder: this coordinator is not a registered mempool solver");
-            return true;
-        }
-        let waiting: HashSet<u64> = st.mempool_waiting.keys().copied().collect();
-        assigned_queue(&open, &st.mempool_seen, &waiting, &me, &solvers)
+        st.mempool_seen
+            .iter()
+            .chain(st.mempool_waiting.keys())
+            .chain(st.mempool_deferred.iter())
+            .copied()
+            .collect()
     };
+    let mut queue = assigned_queue(&open, &skip, &me, &SortedSolvers::new(&solvers));
     let assigned = queue.len();
     let mut staged = 0usize;
     let mut reads = 0usize;
@@ -136,7 +143,8 @@ pub(super) async fn stage_mempool_orders<W: WorkSource + ?Sized>(
 }
 
 /// Drop decisions for orders that are no longer open. A capability change
-/// makes unfit orders readable again.
+/// makes unfit and deferred orders readable again, and so does a slot that a
+/// closed order frees.
 fn retain_open(state: &mut CoordinatorState, open: &HashSet<u64>) {
     let epoch = state.router.caps_epoch();
     if epoch != state.mempool_unfit_epoch {
@@ -144,16 +152,46 @@ fn retain_open(state: &mut CoordinatorState, open: &HashSet<u64>) {
         for id in unfit {
             let _ = state.mempool_seen.remove(&id);
         }
+        state.mempool_deferred.clear();
         state.mempool_unfit_epoch = epoch;
     }
     state.mempool_seen.retain(|id| open.contains(id));
     state.mempool_unfit.retain(|id| open.contains(id));
     state.mempool_waiting.retain(|id, _order| open.contains(id));
+    state.mempool_deferred.retain(|id| open.contains(id));
+    retain_settleable_gates(state, open);
+    let held = state.router.mempool_in_flight.len();
     state.router.mempool_in_flight.retain(|raw, _miner| {
         <[u8; 8]>::try_from(raw.as_slice())
             .ok()
             .is_some_and(|bytes| open.contains(&u64::from_le_bytes(bytes)))
     });
+    if state.router.mempool_in_flight.len() < held {
+        state.mempool_deferred.clear();
+    }
+}
+
+/// Drop the gates of orders that are not open and whose job can no longer
+/// settle. A job can settle while it holds a slot, is dispatched, or is
+/// staged. Runs before [`retain_open`] frees the slots of closed orders.
+fn retain_settleable_gates(state: &mut CoordinatorState, open: &HashSet<u64>) {
+    let done: Vec<Vec<u8>> = state
+        .mempool_orders
+        .keys()
+        .filter(|key| {
+            let is_open = <[u8; 8]>::try_from(key.as_slice())
+                .ok()
+                .is_some_and(|bytes| open.contains(&u64::from_le_bytes(bytes)));
+            !is_open
+                && !state.router.mempool_in_flight.contains_key(*key)
+                && !state.inflight.contains_key(*key)
+                && state.router.staged_miner(key).is_none()
+        })
+        .cloned()
+        .collect();
+    for key in done {
+        let _ = state.mempool_orders.remove(&key);
+    }
 }
 
 /// Slots still open on ready miners. A calibrating miner's order does not
@@ -187,21 +225,20 @@ fn miner_with_room(state: &CoordinatorState, job: &Job) -> Option<String> {
         .find(|id| !blocked.contains(id) && held(state, id) < MEMPOOL_SLOTS_PER_MINER)
 }
 
-/// Open ids assigned to `me` and not yet decided, lowest rank first.
+/// Open ids assigned to `me` and not in `skip`, lowest rank first.
 fn assigned_queue(
     open: &[u64],
-    seen: &HashSet<u64>,
-    waiting: &HashSet<u64>,
+    skip: &HashSet<u64>,
     me: &[u8; 32],
-    solvers: &[[u8; 32]],
+    solvers: &SortedSolvers,
 ) -> VecDeque<(usize, u64)> {
     let mut once = HashSet::new();
     let mut queue = Vec::new();
     for &id in open {
-        if !once.insert(id) || seen.contains(&id) || waiting.contains(&id) {
+        if !once.insert(id) || skip.contains(&id) {
             continue;
         }
-        if let Some(rank) = assignment_rank(id, me, solvers) {
+        if let Some(rank) = solvers.rank(id, me) {
             queue.push((rank, id));
         }
     }
@@ -214,14 +251,26 @@ fn assigned_queue(
 enum Decision {
     /// The order took a miner slot.
     Staged,
-    /// The body is stored, or the waiting list was full and the order stays unread.
+    /// The body is stored, or the waiting list was full and the id is deferred.
     NoRoom,
     /// The order is closed, broken, or unfit. It is in `mempool_seen`.
     Decided,
 }
 
 /// Place stored orders that now have room. Returns how many took a slot.
-fn admit_waiting(state: &mut CoordinatorState) -> usize {
+///
+/// A stored order whose deadline is at or before `now_ms` (Unix
+/// milliseconds) is dropped and recorded as decided. A zero deadline means
+/// none.
+fn admit_waiting(state: &mut CoordinatorState, now_ms: u64) -> usize {
+    let seen = &mut state.mempool_seen;
+    state.mempool_waiting.retain(|id, order| {
+        let expired = order.deadline_ms != 0 && order.deadline_ms <= now_ms;
+        if expired {
+            let _ = seen.insert(*id);
+        }
+        !expired
+    });
     let mut ids: Vec<u64> = state.mempool_waiting.keys().copied().collect();
     ids.sort_unstable();
     let mut staged = 0usize;
@@ -246,15 +295,26 @@ fn admit_waiting(state: &mut CoordinatorState) -> usize {
     staged
 }
 
-/// Keep `order` until a later pass can place it. A full list leaves it unread.
+/// Keep `order` until a later pass can place it. A full list defers the id,
+/// so a later pass does not read it again until a mempool slot frees or the
+/// miner set changes.
 fn store_waiting(state: &mut CoordinatorState, id: u64, order: JobOrder) {
     if state.mempool_waiting.contains_key(&id) {
         return;
     }
     if state.mempool_waiting.len() >= MEMPOOL_READS_PER_PASS {
+        let _ = state.mempool_deferred.insert(id);
         return;
     }
     let _ = state.mempool_waiting.insert(id, order);
+}
+
+/// The current time in Unix milliseconds, the clock the chain client uses to
+/// project an order's `deadline_ms`.
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Record `id` when the pass decides it. Returns whether the order took a slot.
@@ -325,7 +385,9 @@ fn consider(
 
 #[cfg(test)]
 mod tests {
-    use super::{order_gates, stage_mempool_orders, MEMPOOL_READS_PER_PASS};
+    use super::{
+        admit_waiting, order_gates, retain_open, stage_mempool_orders, MEMPOOL_READS_PER_PASS,
+    };
     use crate::chain::ChainClient;
     use crate::coordinator::events::CoordinatorService;
     use crate::coordinator::feeder::assign::assignment_rank;
@@ -344,6 +406,7 @@ mod tests {
     };
     use async_trait::async_trait;
     use quip_proto::v1::{Reject, RejectReason};
+    use std::collections::HashSet;
     use std::sync::Arc;
     use tokio::sync::Mutex;
 
@@ -844,6 +907,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_overloaded_rejects_on_a_single_miner_park_no_order() {
+        // 1 miner; 5 solvers incl. me; one open order. The only miner answers
+        // Overloaded on every pass, so no other miner can take the order.
+        let me = [0u8; 32];
+        let work = work_for(vec![scripted_order(1, 2)], solvers(5), me);
+        let state = Arc::new(Mutex::new(CoordinatorState::new()));
+        register_miner(&state, "only", caps()).await;
+        for pass in 0..5 {
+            assert!(stage_mempool_orders(&work, &state).await);
+            reject_staged(&state, "only", RejectReason::Overloaded).await;
+            let st = state.lock().await;
+            assert!(
+                st.router.unroutable.is_empty(),
+                "pass {pass} parked the order"
+            );
+            assert!(
+                st.router.mempool_in_flight.is_empty(),
+                "pass {pass} kept the slot"
+            );
+            assert!(!st.mempool_seen.contains(&1), "pass {pass} kept the read");
+        }
+        assert_eq!(
+            work.chain.mempool_order_reads(),
+            5,
+            "each pass reads the order again"
+        );
+    }
+
+    #[tokio::test]
     async fn a_malformed_reject_frees_the_slot_and_the_order_is_not_read_again() {
         // 1 miner; 5 solvers incl. me; one open order.
         let me = [0u8; 32];
@@ -859,6 +951,7 @@ mod tests {
                 st.mempool_seen.contains(&1),
                 "a malformed order stays decided"
             );
+            assert!(st.router.unroutable.is_empty(), "the order is not parked");
         }
         let reads = work.chain.mempool_order_reads();
         assert!(stage_mempool_orders(&work, &state).await);
@@ -1105,7 +1198,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_full_waiting_list_leaves_the_next_order_unread() {
+    async fn a_full_waiting_list_reads_the_next_order_once() {
         let me = [0u8; 32];
         let solver_list = solvers(5);
         let ranked = ids_by_rank(&me, &solver_list);
@@ -1145,8 +1238,21 @@ mod tests {
                 .insert(busy.to_le_bytes().to_vec(), "small".to_owned());
         }
         assert!(stage_mempool_orders(&work, &state).await);
+        assert_eq!(work.chain.mempool_order_reads(), MEMPOOL_READS_PER_PASS);
         assert!(stage_mempool_orders(&work, &state).await);
-        let st = state.lock().await;
+        let overflow_reads = body.len() - MEMPOOL_READS_PER_PASS;
+        assert_eq!(
+            work.chain.mempool_order_reads(),
+            MEMPOOL_READS_PER_PASS + overflow_reads,
+            "the second pass reads each overflow order once"
+        );
+        assert!(stage_mempool_orders(&work, &state).await);
+        assert_eq!(
+            work.chain.mempool_order_reads(),
+            MEMPOOL_READS_PER_PASS + overflow_reads,
+            "a deferred order is not read again"
+        );
+        let mut st = state.lock().await;
         assert_eq!(st.mempool_waiting.len(), MEMPOOL_READS_PER_PASS);
         let overflow = body
             .iter()
@@ -1155,5 +1261,127 @@ mod tests {
             .unwrap_or(0);
         assert!(!st.mempool_waiting.contains_key(&overflow));
         assert!(!st.mempool_seen.contains(&overflow));
+        assert!(st.mempool_deferred.contains(&overflow));
+        st.release_mempool_slot(&busy.to_le_bytes(), false);
+        assert!(
+            st.mempool_deferred.is_empty(),
+            "a freed slot makes deferred orders readable"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_waiting_list_does_not_starve_an_idle_miner() {
+        // "small" (max 10 nodes) holds the busy order. "big" (max 3 nodes) is
+        // idle. Ranks 1 to 36 have 8 nodes and fit only "small". Ranks 37 to
+        // 39 have 2 nodes and fit "big" too.
+        let me = [0u8; 32];
+        let solver_list = solvers(5);
+        let ranked = ids_by_rank(&me, &solver_list);
+        assert_eq!(ranked.len(), 40, "ids_by_rank returns 40 ids");
+        let busy = ranked.first().copied().unwrap_or(0);
+        let first_fit = ranked.get(37).copied().unwrap_or(0);
+        let mut orders = vec![scripted_order(busy, 2)];
+        for (pos, &id) in ranked.iter().enumerate().skip(1) {
+            orders.push(scripted_order(id, if pos <= 36 { 8 } else { 2 }));
+        }
+        let work = work_for(orders, solver_list, me);
+        let state = Arc::new(Mutex::new(CoordinatorState::new()));
+        register_miner(
+            &state,
+            "small",
+            MinerCaps {
+                max_nodes: 10,
+                ..caps()
+            },
+        )
+        .await;
+        register_miner(
+            &state,
+            "big",
+            MinerCaps {
+                max_nodes: 3,
+                ..caps()
+            },
+        )
+        .await;
+        {
+            let mut st = state.lock().await;
+            let _ = st.mempool_seen.insert(busy);
+            let _ = st
+                .router
+                .mempool_in_flight
+                .insert(busy.to_le_bytes().to_vec(), "small".to_owned());
+        }
+        let mut per_pass = Vec::new();
+        for _ in 0..5 {
+            let before = work.chain.mempool_order_reads();
+            assert!(stage_mempool_orders(&work, &state).await);
+            per_pass.push(work.chain.mempool_order_reads() - before);
+        }
+        // Pass 1 fills the waiting list. Pass 2 reads and defers the next 16.
+        // Pass 3 reads the last 4 small-only orders and the first order
+        // "big" can take. After that, every slot is full.
+        assert_eq!(
+            per_pass,
+            vec![MEMPOOL_READS_PER_PASS, MEMPOOL_READS_PER_PASS, 5, 0, 0]
+        );
+        let st = state.lock().await;
+        assert!(holds_one(&st, "big", first_fit));
+    }
+
+    #[test]
+    fn a_waiting_order_past_its_deadline_is_dropped() {
+        let mut st = CoordinatorState::new();
+        st.router.register_miner("only", caps());
+        let mut late = scripted_order(1, 2);
+        late.deadline_ms = 1_000;
+        let mut due = scripted_order(2, 2);
+        due.deadline_ms = 5_000;
+        let _ = st.mempool_waiting.insert(1, late);
+        let _ = st.mempool_waiting.insert(2, due);
+        assert_eq!(admit_waiting(&mut st, 1_000), 1);
+        assert!(st.mempool_waiting.is_empty());
+        assert!(st.mempool_seen.contains(&1), "the late order is decided");
+        assert!(holds_one(&st, "only", 2));
+    }
+
+    #[test]
+    fn a_closed_orders_gates_stay_until_its_job_cannot_settle() {
+        let mut st = CoordinatorState::new();
+        st.router.register_miner("only", caps());
+        park_mempool(&mut st, "only", 1, 2);
+        let settled = 3u64.to_le_bytes().to_vec();
+        let _ = st
+            .mempool_orders
+            .insert(settled.clone(), order_gates(&scripted_order(3, 2)));
+        let staged = 1u64.to_le_bytes().to_vec();
+        let none_open = HashSet::new();
+        retain_open(&mut st, &none_open);
+        assert!(!st.mempool_orders.contains_key(&settled));
+        assert!(
+            st.mempool_orders.contains_key(&staged),
+            "a held slot can settle"
+        );
+        assert!(st.router.mempool_in_flight.is_empty());
+        retain_open(&mut st, &none_open);
+        assert!(
+            st.mempool_orders.contains_key(&staged),
+            "a staged job can settle"
+        );
+        st.router.grant_credits("only", 1);
+        let job = st.router.next_job("only");
+        assert!(job.is_some(), "only had a staged order");
+        let Some(job) = job else {
+            return;
+        };
+        st.dispatch_inflight("only", job);
+        retain_open(&mut st, &none_open);
+        assert!(
+            st.mempool_orders.contains_key(&staged),
+            "a dispatched job can settle"
+        );
+        let _ = st.complete_inflight(&staged);
+        retain_open(&mut st, &none_open);
+        assert!(st.mempool_orders.is_empty());
     }
 }

@@ -9,54 +9,84 @@ pub(crate) const ASSIGNEES_PER_ORDER: usize = 5;
 /// Domain that separates this ranking from every other `BLAKE2b` use.
 pub(crate) const ASSIGN_DOMAIN: &[u8] = b"quip/mempool-assign/v1";
 
-/// The solvers assigned to `order_id`, in rank order.
-///
-/// Copies `solvers`, sorts that copy, and drops duplicates. The result is the
-/// first `k` steps of a Fisher-Yates shuffle, where `k` is
-/// [`ASSIGNEES_PER_ORDER`] or the number of distinct solvers, whichever is
-/// smaller. With 5 or fewer solvers, every solver is assigned every order.
-#[must_use]
-pub(crate) fn assignees(order_id: u64, solvers: &[[u8; 32]]) -> Vec<[u8; 32]> {
-    let mut solvers = solvers.to_vec();
-    solvers.sort_unstable();
-    solvers.dedup();
-    let n = solvers.len();
-    let k = ASSIGNEES_PER_ORDER.min(n);
-    for i in 0..k {
-        let Ok(step) = u32::try_from(i) else {
-            break;
-        };
-        let mut payload = Vec::with_capacity(ASSIGN_DOMAIN.len().saturating_add(12));
-        payload.extend_from_slice(ASSIGN_DOMAIN);
-        payload.extend_from_slice(&order_id.to_le_bytes());
-        payload.extend_from_slice(&step.to_le_bytes());
-        let hash = blake2_256(&payload);
-        let head = hash.first_chunk::<8>().copied().unwrap_or([0; 8]);
-        let draw = u64::from_le_bytes(head);
-        let Ok(span) = u64::try_from(n.saturating_sub(i)) else {
-            break;
-        };
-        if span == 0 {
-            break;
-        }
-        let Ok(offset) = usize::try_from(draw % span) else {
-            break;
-        };
-        let j = i.saturating_add(offset);
-        if j < solvers.len() {
-            solvers.swap(i, j);
-        }
+/// Solver accounts in ascending byte order, without duplicates. Build it once,
+/// then rank many orders against it.
+pub(crate) struct SortedSolvers(Vec<[u8; 32]>);
+
+impl SortedSolvers {
+    /// Copy `solvers`, sort the copy, and drop duplicates.
+    #[must_use]
+    pub(crate) fn new(solvers: &[[u8; 32]]) -> Self {
+        let mut sorted = solvers.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        Self(sorted)
     }
-    solvers.truncate(k);
-    solvers
+
+    /// The solvers assigned to `order_id`, in rank order.
+    ///
+    /// The result is the first `k` steps of a Fisher-Yates shuffle, where `k`
+    /// is [`ASSIGNEES_PER_ORDER`] or the number of distinct solvers, whichever
+    /// is smaller. With 5 or fewer solvers, every solver is assigned every
+    /// order.
+    #[must_use]
+    pub(crate) fn assignees(&self, order_id: u64) -> Vec<[u8; 32]> {
+        let mut solvers = self.0.clone();
+        let n = solvers.len();
+        let k = ASSIGNEES_PER_ORDER.min(n);
+        for i in 0..k {
+            let Ok(step) = u32::try_from(i) else {
+                break;
+            };
+            let mut payload = Vec::with_capacity(ASSIGN_DOMAIN.len().saturating_add(12));
+            payload.extend_from_slice(ASSIGN_DOMAIN);
+            payload.extend_from_slice(&order_id.to_le_bytes());
+            payload.extend_from_slice(&step.to_le_bytes());
+            let hash = blake2_256(&payload);
+            let head = hash.first_chunk::<8>().copied().unwrap_or([0; 8]);
+            let draw = u64::from_le_bytes(head);
+            let Ok(span) = u64::try_from(n.saturating_sub(i)) else {
+                break;
+            };
+            if span == 0 {
+                break;
+            }
+            let Ok(offset) = usize::try_from(draw % span) else {
+                break;
+            };
+            let j = i.saturating_add(offset);
+            if j < solvers.len() {
+                solvers.swap(i, j);
+            }
+        }
+        solvers.truncate(k);
+        solvers
+    }
+
+    /// Position of `me` in [`Self::assignees`], or `None` when this solver is
+    /// not assigned.
+    #[must_use]
+    pub(crate) fn rank(&self, order_id: u64, me: &[u8; 32]) -> Option<usize> {
+        self.assignees(order_id)
+            .iter()
+            .position(|account| account == me)
+    }
 }
 
-/// Position of `me` in [`assignees`], or `None` when this solver is not assigned.
+/// The solvers assigned to `order_id`, in rank order. See
+/// [`SortedSolvers::assignees`]. Tests use this one-order form.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn assignees(order_id: u64, solvers: &[[u8; 32]]) -> Vec<[u8; 32]> {
+    SortedSolvers::new(solvers).assignees(order_id)
+}
+
+/// Position of `me` in [`assignees`], or `None` when this solver is not
+/// assigned. Tests use this one-order form.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn assignment_rank(order_id: u64, me: &[u8; 32], solvers: &[[u8; 32]]) -> Option<usize> {
-    assignees(order_id, solvers)
-        .iter()
-        .position(|account| account == me)
+    SortedSolvers::new(solvers).rank(order_id, me)
 }
 
 #[cfg(test)]

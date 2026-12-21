@@ -69,8 +69,8 @@ fn map_key_tail<'a>(prefix: &[u8], key: &'a [u8], len: usize) -> Option<&'a [u8]
 
 /// Keys requested per `state_getKeysPaged` call when walking a mempool map.
 ///
-/// The mempool holds tens of orders in practice. A page of 200 fetches them in
-/// one round trip while staying far below any node response limit.
+/// The mempool can hold thousands of orders. A page of 200 keys keeps each
+/// round trip far below any node response limit.
 pub(in crate::chain) const ORDER_PAGE_SIZE: u32 = 200;
 
 impl RealChainClient {

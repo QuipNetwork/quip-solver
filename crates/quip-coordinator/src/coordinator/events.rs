@@ -113,7 +113,7 @@ impl<R: ResultSink + ?Sized + 'static> SessionEvents for CoordinatorService<R> {
             handle_lease_result(sink, state, submit_notify, miner_id, result).await;
             return Flow::Continue;
         }
-        let (job, salt, topo, best, gates, generation, round_log) = {
+        let (job, salt, topo, best, gates, order_gates, generation, round_log) = {
             let mut st = state.lock().await;
             st.metrics.record_result_received(miner_id);
             let job = st.complete_inflight(&result.job_id);
@@ -131,12 +131,16 @@ impl<R: ResultSink + ?Sized + 'static> SessionEvents for CoordinatorService<R> {
             let best = st.current_best_milli;
             let gates =
                 crate::coordinator::scoring::validate::gates_from_target(st.target.as_ref());
+            // Read a mempool order's gates under the lock that completed its
+            // job, so the feeder cannot prune them before the result settles.
+            let order_gates = st.mempool_orders.get(&result.job_id).copied();
             (
                 job,
                 salt,
                 topo,
                 best,
                 gates,
+                order_gates,
                 st.generation,
                 st.round_log.clone(),
             )
@@ -150,6 +154,7 @@ impl<R: ResultSink + ?Sized + 'static> SessionEvents for CoordinatorService<R> {
                     sink,
                     state,
                     &job,
+                    order_gates,
                     &result.solutions,
                     result.meta.as_ref().map_or(0, |m| m.device_access_time_us),
                 )

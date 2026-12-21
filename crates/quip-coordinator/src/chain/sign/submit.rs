@@ -153,6 +153,10 @@ use sp_core::crypto::Ss58Codec;
 use sp_core::Pair as _;
 
 /// Longest a transaction watch may wait for inclusion: 20 blocks at 6 s.
+///
+/// After a timeout the caller retries with a fresh nonce from
+/// `system_accountNextIndex`. If the first extrinsic is still in the pool,
+/// both can land, and the fee is paid twice.
 pub(crate) const TX_WATCH_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(2);
 
 impl RealChainClient {
@@ -314,9 +318,10 @@ impl RealChainClient {
             let next = tokio::time::timeout_at(deadline, stream.next())
                 .await
                 .map_err(|_| {
-                    ChainError::Unavailable(
-                        "transaction watch timed out after 120s without inclusion".into(),
-                    )
+                    ChainError::Unavailable(format!(
+                        "transaction watch timed out after {}s without inclusion",
+                        TX_WATCH_TIMEOUT.as_secs()
+                    ))
                 })?;
             let Some(item) = next else { break };
             let value = item?;
@@ -742,7 +747,11 @@ mod state_tests {
             panic!("a silent watch must time out");
         };
         assert!(
-            matches!(err, ChainError::Unavailable(ref m) if m.contains("timed out")),
+            matches!(
+                err,
+                ChainError::Unavailable(ref m)
+                    if m == "transaction watch timed out after 120s without inclusion"
+            ),
             "{err}"
         );
     }

@@ -433,15 +433,17 @@ pub(crate) fn log_validation(miner_id: &str, job_id: &[u8], elapsed: Duration) {
 /// the gates, or a solution the chain refuses, leaves the order answered. Only
 /// a delivery failure forgets it, so the feeder stages it again while it is
 /// still open.
+///
+/// `gates` are the order's gates, read under the lock that completed the job.
 pub(crate) async fn submit_mempool_result<R: ResultSink + ?Sized>(
     sink: &R,
     state: &Arc<Mutex<CoordinatorState>>,
     job: &quip_proto::v1::Job,
+    gates: Option<crate::coordinator::scoring::validate::QualityGates>,
     solutions: &[quip_proto::v1::Solution],
     device_access_time_us: u64,
 ) {
     let order = crate::types::hex::hex_encode(&job.job_id);
-    let gates = state.lock().await.mempool_orders.get(&job.job_id).copied();
     let (Some(ising), Some(gates)) = (job.ising.as_ref(), gates) else {
         state.lock().await.release_mempool_slot(&job.job_id, false);
         tracing::warn!(order = %order, "mempool result has no problem or no staged order; dropping");
@@ -600,7 +602,7 @@ mod tests {
                 result: Mutex::new(outcome.map(SubmitReceipt::action_only)),
             };
             let job = order_job(7);
-            submit_mempool_result(&sink, &state, &job, &[solution()], 0).await;
+            submit_mempool_result(&sink, &state, &job, Some(gates()), &[solution()], 0).await;
             let st = state.lock().await;
             assert!(
                 !st.router
@@ -622,7 +624,7 @@ mod tests {
             result: Mutex::new(Ok(SubmitReceipt::action_only(SubmitAction::Success))),
         };
         let job = order_job(7);
-        submit_mempool_result(&sink, &state, &job, &[], 0).await;
+        submit_mempool_result(&sink, &state, &job, Some(gates()), &[], 0).await;
         let st = state.lock().await;
         assert!(
             st.router.mempool_in_flight.is_empty(),

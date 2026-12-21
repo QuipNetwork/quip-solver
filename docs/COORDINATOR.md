@@ -493,7 +493,8 @@ when the validator cannot take the read load of the order feeder.
 
 ### Mempool assignment
 
-Each block, the feeder lists `OpenOrders` and the registered solver accounts.
+Each block, the feeder lists `OpenOrders`. When a miner slot is free, it also
+reads the registered solver accounts.
 It ranks the solvers for each open order. It takes an order when this
 coordinator is one of the top 5. It leaves every other order unread. Every
 coordinator computes the same rank, so the coordinators do not talk to each
@@ -509,8 +510,13 @@ A ready miner that can take the order may already hold one. The feeder then
 keeps that order in a list of at most 16 orders. A later pass does not read
 a listed order from the chain. The next pass places a listed order that now
 has room, and only then reads a new order. The feeder drops a listed order
-when that order is no longer open. A full list leaves the next no-room order
-unread. One pass reads at most 16 new orders.
+when that order is no longer open. A listed order also leaves the list when
+its deadline passes.
+
+When the list is full, the feeder reads the next no-room order once and
+defers it. It does not read a deferred order again until a mempool slot
+frees, or until the miner set or a miner's capabilities change. One pass
+reads at most 16 new orders.
 
 When a miner rejects a staged order and no other miner takes it, the feeder
 frees the slot. The feeder reads an overloaded order again on a later pass.
@@ -527,10 +533,10 @@ Other solver implementations match this rule:
    solver at `i` with the solver at `i + (r mod (n - i))`.
 3. The first `k` solvers are the assignees, in that order.
 
-With 5 solvers or fewer, the rule assigns every order to every solver.
+With five solvers or fewer, the rule assigns every order to every solver.
 
 If every assignee is offline, or if none of them can fit the order, that
-order stays unserved. The rank list stops at 5 solvers.
+order stays unserved. The rank list stops at five solvers.
 
 ### Adaptive staging window
 
