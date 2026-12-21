@@ -7,7 +7,7 @@ use crate::miner::session::service::gen_session_token;
 use crate::miner::session::state::{SessionHost, SessionState};
 use crate::miner::session::stream::shutdown_msg;
 use crate::types::topology::Topology;
-use quip_proto::v1::{coord_msg, Capabilities};
+use quip_proto::v1::{coord_msg, Capabilities, RejectReason};
 use quip_protocol::session::PROTOCOL_VERSION;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -120,8 +120,9 @@ pub struct CoordinatorState {
     pub mempool_unfit: HashSet<u64>,
     /// [`Router::caps_epoch`] value last applied to [`Self::mempool_unfit`].
     pub mempool_unfit_epoch: u64,
-    /// Staged order ids that have not settled. One id holds one miner slot.
-    pub mempool_in_flight: HashSet<Vec<u8>>,
+    /// Order id to the miner that holds it. The order is staged or dispatched,
+    /// and it has not settled.
+    pub mempool_in_flight: HashMap<Vec<u8>, String>,
     /// The calibration miners that list the `calibrate` feature receive before
     /// their first job. Set once at startup, before any session starts.
     /// `None` turns calibration off.
@@ -162,7 +163,7 @@ impl CoordinatorState {
             mempool_seen: HashSet::new(),
             mempool_unfit: HashSet::new(),
             mempool_unfit_epoch: 0,
-            mempool_in_flight: HashSet::new(),
+            mempool_in_flight: HashMap::new(),
             calibration: None,
         }
     }
@@ -346,6 +347,29 @@ impl CoordinatorState {
         };
         let _ = self.mempool_seen.remove(&id);
     }
+
+    /// Apply a mempool reject after [`Router::on_reject`].
+    ///
+    /// A re-staged job keeps its slot and the entry points at the new miner.
+    /// A dropped job frees the slot. [`RejectReason::Overloaded`] also forgets
+    /// the read, so a later pass can take the order again.
+    pub(crate) fn note_mempool_reject(
+        &mut self,
+        order_id: &[u8],
+        staged_on: Option<&str>,
+        reason: i32,
+    ) {
+        if !self.mempool_in_flight.contains_key(order_id) {
+            return;
+        }
+        if let Some(miner) = staged_on {
+            if let Some(holder) = self.mempool_in_flight.get_mut(order_id) {
+                miner.clone_into(holder);
+            }
+            return;
+        }
+        self.release_mempool_slot(order_id, reason == RejectReason::Overloaded as i32);
+    }
 }
 
 fn mempool_order_key(order_id: &[u8]) -> Option<u64> {
@@ -385,7 +409,11 @@ impl crate::miner::SessionGate for Arc<Mutex<CoordinatorState>> {
         let jobs = st.reclaim_miner(miner_id);
         for job in jobs {
             let job_id = job.job_id.clone();
-            if st.router.route(job).is_none() {
+            if let Some(miner) = st.router.route(job) {
+                if let Some(holder) = st.mempool_in_flight.get_mut(&job_id) {
+                    *holder = miner;
+                }
+            } else {
                 // The order is no longer on a miner. Free the slot. Leave the
                 // read in place, matching the old rule that a failed reclaim
                 // does not stage the order again.
@@ -398,7 +426,10 @@ impl crate::miner::SessionGate for Arc<Mutex<CoordinatorState>> {
         let jobs = st.retire_miner(miner_id);
         for job in jobs {
             let job_id = job.job_id.clone();
-            if st.router.route(job).is_some() {
+            if let Some(miner) = st.router.route(job) {
+                if let Some(holder) = st.mempool_in_flight.get_mut(&job_id) {
+                    *holder = miner;
+                }
                 continue;
             }
             if st.mempool_orders.remove(&job_id).is_some() {

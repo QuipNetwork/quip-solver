@@ -300,10 +300,20 @@ impl Router {
     /// Registered miners that are not calibrating.
     #[must_use]
     pub fn ready_miner_count(&self) -> usize {
-        self.miners
+        self.ready_miner_ids().len()
+    }
+
+    /// Registered miners that are not calibrating, in id order.
+    #[must_use]
+    pub fn ready_miner_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .miners
             .keys()
             .filter(|id| !self.calibrating.contains(id.as_str()))
-            .count()
+            .cloned()
+            .collect();
+        ids.sort();
+        ids
     }
 
     /// Hold every job back from `miner_id` while it calibrates. Its staged
@@ -673,6 +683,18 @@ impl Router {
         let mut ids: Vec<String> = self.miners.keys().cloned().collect();
         ids.sort();
         ids
+    }
+
+    /// Miner whose staged queue holds `job_id`, if any.
+    #[must_use]
+    pub fn staged_miner(&self, job_id: &[u8]) -> Option<String> {
+        self.miners.iter().find_map(|(id, queue)| {
+            queue
+                .staged
+                .iter()
+                .any(|job| job.job_id == job_id)
+                .then(|| id.clone())
+        })
     }
 
     /// Stage a job on a specific capable miner.

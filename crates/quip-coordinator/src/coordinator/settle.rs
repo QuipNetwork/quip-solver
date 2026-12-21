@@ -576,7 +576,7 @@ mod tests {
         let mut st = state.lock().await;
         let bytes = id.to_le_bytes().to_vec();
         let _ = st.mempool_orders.insert(bytes.clone(), gates());
-        let _ = st.mempool_in_flight.insert(bytes);
+        let _ = st.mempool_in_flight.insert(bytes, "miner".to_owned());
         let _ = st.mempool_seen.insert(id);
     }
 
@@ -600,7 +600,8 @@ mod tests {
             submit_mempool_result(&sink, &state, &job, &[solution()], 0).await;
             let st = state.lock().await;
             assert!(
-                !st.mempool_in_flight.contains(7u64.to_le_bytes().as_slice()),
+                !st.mempool_in_flight
+                    .contains_key(7u64.to_le_bytes().as_slice()),
                 "in flight after {restage}"
             );
             assert_eq!(st.mempool_seen.contains(&7), !restage);

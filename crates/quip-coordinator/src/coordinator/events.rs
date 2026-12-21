@@ -197,7 +197,10 @@ impl<R: ResultSink + ?Sized + 'static> SessionEvents for CoordinatorService<R> {
         // job to a capable miner; an unknown job_id needs nothing.
         if let Some(job) = st.complete_inflight(&rej.job_id) {
             st.router.record_reject(&link.miner_id);
+            let job_id = job.job_id.clone();
             st.router.on_reject(&link.miner_id, job, rej.reason);
+            let staged_on = st.router.staged_miner(&job_id);
+            st.note_mempool_reject(&job_id, staged_on.as_deref(), rej.reason);
         }
         Flow::Continue
     }

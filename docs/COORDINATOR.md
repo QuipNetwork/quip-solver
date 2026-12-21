@@ -494,9 +494,18 @@ coordinator computes the same rank, so the coordinators do not talk to each
 other.
 
 The feeder holds at most one mempool order for each connected miner that is
-not calibrating. It skips an order that no connected miner can take. It does
-not read that order again until the miner set or a miner's capabilities
-change. One pass reads at most 16 orders.
+not calibrating. It places the order on a ready miner that can take it and
+does not already hold one. It skips an order that no connected miner can
+take. It does not read that order again until the miner set or a miner's
+capabilities change.
+
+If every ready miner that can take the order already holds one, the feeder
+does not record the order. A later pass can read it. One pass reads at most
+16 orders.
+
+When a miner rejects a staged order and no other miner takes it, the feeder
+frees the slot. The feeder reads an overloaded order again on a later pass.
+Any other reject stays recorded, so the feeder does not read it again.
 
 Other solver implementations match this rule:
 
