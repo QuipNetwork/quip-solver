@@ -5,7 +5,9 @@
 //! signing pair from. A keystore has one of two formats:
 //!
 //! - Plain, the default: `{"master_seed_hex":"<64 hex>"}`. File mode 0600
-//!   protects it.
+//!   protects it. The plain format also reads the version 1 files that the
+//!   v0.2 entrypoint wrote: their seed hex has a `0x` prefix, and the decoder
+//!   ignores their other keys.
 //! - Encrypted, version 2: XChaCha20-Poly1305 seals the seed under a key that
 //!   Argon2id derives from a passphrase. The file records the Argon2id costs,
 //!   so a later file can use other costs.
@@ -19,9 +21,10 @@ use serde_json::Value;
 
 use crate::types::hex::hex_decode;
 
-/// The environment variable that holds the keystore passphrase.
-pub const PASSPHRASE_ENV: &str = "QUIP_KEYSTORE_PASSPHRASE";
+pub use crate::types::keystore::PASSPHRASE_ENV;
 
+/// The plain format of the v0.2 entrypoint. It records a version.
+const V02_PLAIN_VERSION: u64 = 1;
 const ENCRYPTED_VERSION: u64 = 2;
 const KDF_NAME: &str = "argon2id";
 const CIPHER_NAME: &str = "xchacha20poly1305";
@@ -38,6 +41,15 @@ struct KdfCost {
     t: u32,
     p: u32,
 }
+
+/// The highest costs that the decoder accepts from a file: 4 GiB of memory,
+/// 16 passes, and 16 lanes. A damaged digit in a file must not make Argon2id
+/// ask for terabytes of memory.
+const MAX_COST: KdfCost = KdfCost {
+    m_kib: 4 * 1024 * 1024,
+    t: 16,
+    p: 16,
+};
 
 /// The costs of a new encrypted keystore: 64 MiB, 3 passes, 1 lane.
 const DEFAULT_COST: KdfCost = KdfCost {
@@ -63,49 +75,67 @@ pub fn encode_keystore(seed: &[u8; 32], passphrase: Option<&str>) -> Result<Stri
 
 /// Decode keystore file text in either format and return the master seed.
 ///
-/// A plain keystore ignores `passphrase`. An encrypted keystore needs a
-/// passphrase that is not empty.
+/// The `version` key picks the format. A file without it, or with version 1
+/// (the v0.2 plain file), is plain and ignores `passphrase`. Version 2 is
+/// encrypted and needs a passphrase that is not empty.
 ///
 /// # Errors
-/// Returns an error when the text is not a keystore, when the format version
-/// or an algorithm is unknown, when an encrypted keystore has no passphrase,
-/// when the passphrase is wrong or the file is damaged, and when the seed is
-/// not 32 bytes or is all zeros.
+/// Returns an error when the text is not a keystore, when the format version,
+/// an algorithm, or a KDF cost is not supported, when an encrypted keystore
+/// has no passphrase, when the passphrase is wrong or the file is damaged, and
+/// when the seed is not 32 bytes or is all zeros.
 pub fn decode_keystore(text: &str, passphrase: Option<&str>) -> Result<[u8; 32], String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("keystore json: {e}"))?;
     let Some(version) = v.get("version") else {
-        let seed_hex = v
-            .get("master_seed_hex")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "keystore missing master_seed_hex".to_string())?;
-        return seed_from_hex(seed_hex, "the keystore master_seed");
+        return decode_plain(&v);
     };
-    if version.as_u64() != Some(ENCRYPTED_VERSION) {
-        return Err(format!("unsupported keystore format: version {version}"));
+    match version.as_u64() {
+        Some(V02_PLAIN_VERSION) => match v.get("encrypted") {
+            None | Some(Value::Null | Value::Bool(false)) => decode_plain(&v),
+            Some(encrypted) => Err(format!(
+                "unsupported keystore format: version {V02_PLAIN_VERSION} with encrypted {encrypted}"
+            )),
+        },
+        Some(ENCRYPTED_VERSION) => decode_encrypted(&v, passphrase),
+        _ => Err(format!("unsupported keystore format: version {version}")),
     }
-    let kdf_name = text_field(&v, "/kdf/name")?;
+}
+
+/// The seed of a plain keystore. Keys other than `master_seed_hex` are ignored.
+fn decode_plain(v: &Value) -> Result<[u8; 32], String> {
+    let seed_hex = v
+        .get("master_seed_hex")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "keystore missing master_seed_hex".to_string())?;
+    seed_from_hex(seed_hex, "the keystore master_seed")
+}
+
+/// The seed of an encrypted keystore, version 2.
+fn decode_encrypted(v: &Value, passphrase: Option<&str>) -> Result<[u8; 32], String> {
+    let kdf_name = text_field(v, "/kdf/name")?;
     if kdf_name != KDF_NAME {
         return Err(format!("unsupported keystore format: kdf {kdf_name}"));
     }
-    let cipher_name = text_field(&v, "/cipher/name")?;
+    let cipher_name = text_field(v, "/cipher/name")?;
     if cipher_name != CIPHER_NAME {
         return Err(format!("unsupported keystore format: cipher {cipher_name}"));
     }
+    let cost = KdfCost {
+        m_kib: u32_field(v, "/kdf/m_kib")?,
+        t: u32_field(v, "/kdf/t")?,
+        p: u32_field(v, "/kdf/p")?,
+    };
+    check_cost(&cost)?;
     let Some(passphrase) = passphrase.filter(|p| !p.is_empty()) else {
         return Err(NO_PASSPHRASE.to_string());
     };
 
-    let cost = KdfCost {
-        m_kib: u32_field(&v, "/kdf/m_kib")?,
-        t: u32_field(&v, "/kdf/t")?,
-        p: u32_field(&v, "/kdf/p")?,
-    };
-    let salt = hex_field(&v, "/kdf/salt_hex")?;
-    let nonce: [u8; NONCE_LEN] = hex_field(&v, "/cipher/nonce_hex")?
+    let salt = hex_field(v, "/kdf/salt_hex")?;
+    let nonce: [u8; NONCE_LEN] = hex_field(v, "/cipher/nonce_hex")?
         .as_slice()
         .try_into()
         .map_err(|_| format!("keystore field /cipher/nonce_hex must be {NONCE_LEN} bytes"))?;
-    let ciphertext = hex_field(&v, "/ciphertext_hex")?;
+    let ciphertext = hex_field(v, "/ciphertext_hex")?;
 
     let cipher = cipher_for(passphrase, &salt, &cost)?;
     let mut plaintext = cipher
@@ -125,6 +155,22 @@ pub(crate) fn seed_from_hex(hex: &str, what: &str) -> Result<[u8; 32], String> {
         .try_into()
         .map_err(|_| format!("{what} must be 32 bytes, got {}", bytes.len()))?;
     refuse_zero_seed(seed, what)
+}
+
+/// Refuse costs of zero or above [`MAX_COST`] before Argon2id allocates.
+fn check_cost(cost: &KdfCost) -> Result<(), String> {
+    let within = |n: u32, max: u32| (1..=max).contains(&n);
+    if within(cost.m_kib, MAX_COST.m_kib)
+        && within(cost.t, MAX_COST.t)
+        && within(cost.p, MAX_COST.p)
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "unsupported keystore format: kdf parameters (m_kib {}, t {}, p {}; \
+         the limits are m_kib 1 to {}, t 1 to {}, p 1 to {})",
+        cost.m_kib, cost.t, cost.p, MAX_COST.m_kib, MAX_COST.t, MAX_COST.p,
+    ))
 }
 
 fn refuse_zero_seed(seed: [u8; 32], what: &str) -> Result<[u8; 32], String> {
@@ -336,6 +382,80 @@ mod tests {
                 format!("unsupported keystore format: {what}")
             );
         }
+    }
+
+    /// The plain keystore that the v0.2 Python entrypoint wrote
+    /// (`shared/keystore_hybrid.py`, `_write`): version 1, extra keys, and a
+    /// `0x` prefix on the seed.
+    fn v02_keystore(encrypted: bool) -> String {
+        format!(
+            "{{\n  \"version\": 1,\n  \"scheme\": \"hybrid\",\n  \"encrypted\": {encrypted},\n  \
+             \"master_seed_hex\": \"0x{HEX}\",\n  \"ss58\": \"5PlaceholderAddress\"\n}}\n"
+        )
+    }
+
+    #[test]
+    fn a_v02_plain_keystore_loads() {
+        let text = v02_keystore(false);
+        assert_eq!(decode_keystore(&text, None).unwrap(), SEED);
+        assert_eq!(decode_keystore(&text, Some("pw")).unwrap(), SEED);
+    }
+
+    #[test]
+    fn a_v02_encrypted_keystore_is_refused() {
+        assert_eq!(
+            decode_keystore(&v02_keystore(true), Some("pw")).unwrap_err(),
+            "unsupported keystore format: version 1 with encrypted true"
+        );
+    }
+
+    #[test]
+    fn an_unknown_version_value_is_refused() {
+        for (version, what) in [("0", "0"), ("3", "3"), ("\"2\"", "\"2\""), ("null", "null")] {
+            let text = format!("{{\"version\":{version},\"master_seed_hex\":\"{HEX}\"}}");
+            assert_eq!(
+                decode_keystore(&text, Some("pw")).unwrap_err(),
+                format!("unsupported keystore format: version {what}")
+            );
+        }
+    }
+
+    #[test]
+    fn kdf_costs_beyond_the_limits_are_refused() {
+        let v: Value = serde_json::from_str(&encode_cheap("pw")).unwrap();
+        for (m_kib, t, p) in [
+            (4_194_305, 1, 1),
+            (u32::MAX, 1, 1),
+            (0, 1, 1),
+            (64, 17, 1),
+            (64, 0, 1),
+            (512, 1, 17),
+            (64, 1, 0),
+        ] {
+            let mut changed = v.clone();
+            *changed.pointer_mut("/kdf/m_kib").unwrap() = m_kib.into();
+            *changed.pointer_mut("/kdf/t").unwrap() = t.into();
+            *changed.pointer_mut("/kdf/p").unwrap() = p.into();
+            let err = decode_keystore(&changed.to_string(), Some("pw")).unwrap_err();
+            assert!(
+                err.starts_with("unsupported keystore format: kdf parameters ("),
+                "m_kib {m_kib}, t {t}, p {p}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn kdf_costs_at_the_pass_and_lane_limits_are_accepted() {
+        // 16 passes and 16 lanes are inside the limits, so the decoder runs
+        // Argon2id. The changed costs change the key, so the tag check fails.
+        let mut v: Value = serde_json::from_str(&encode_cheap("pw")).unwrap();
+        *v.pointer_mut("/kdf/m_kib").unwrap() = 128.into();
+        *v.pointer_mut("/kdf/t").unwrap() = 16.into();
+        *v.pointer_mut("/kdf/p").unwrap() = 16.into();
+        assert_eq!(
+            decode_keystore(&v.to_string(), Some("pw")).unwrap_err(),
+            BAD_TAG
+        );
     }
 
     #[test]

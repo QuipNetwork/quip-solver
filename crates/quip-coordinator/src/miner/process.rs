@@ -1,7 +1,9 @@
 //! Launch one miner binary: its argv and its environment.
 
 use crate::config::launch::LaunchEntry;
+use crate::types::keystore::PASSPHRASE_ENV;
 use crate::types::log::LogLevel;
+use std::ffi::OsStr;
 use tokio::process::{Child, Command};
 
 /// Argv for a supervised miner child, program name excluded. Split out of the
@@ -27,7 +29,19 @@ pub(crate) fn child_args(entry: &LaunchEntry, sock_uri: &str, log_level: LogLeve
     args
 }
 
-/// Spawn a miner child with `QUIP_SESSION_TOKEN` (never argv). Stdout and stderr
+/// A miner command: `QUIP_SESSION_TOKEN` set (never argv), and the keystore
+/// passphrase removed. Only the coordinator needs the passphrase, and a miner
+/// could leak it through an environment dump, a crash report, or a process it
+/// starts. Both the supervised spawn and the drive spawn start from here.
+pub(crate) fn miner_command(program: impl AsRef<OsStr>, token: &str) -> Command {
+    let mut cmd = Command::new(program);
+    let _ = cmd
+        .env("QUIP_SESSION_TOKEN", token)
+        .env_remove(PASSPHRASE_ENV);
+    cmd
+}
+
+/// Spawn a miner child from [`miner_command`]. Stdout and stderr
 /// inherit the coordinator's streams so miner log lines appear without a
 /// re-emit pump. Pass `--log-level` so the child's own subscriber matches the
 /// coordinator verbosity (the coordinator filter no longer sees child bytes).
@@ -37,9 +51,8 @@ pub(crate) fn spawn_supervised_child(
     sock_uri: &str,
     log_level: LogLevel,
 ) -> std::io::Result<Child> {
-    Command::new(&entry.binary)
+    miner_command(&entry.binary, token)
         .args(child_args(entry, sock_uri, log_level))
-        .env("QUIP_SESSION_TOKEN", token)
         .kill_on_drop(true)
         .spawn()
 }
@@ -64,6 +77,20 @@ mod tests {
     fn value_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
         let i = args.iter().position(|a| a == flag)?;
         args.get(i + 1).map(String::as_str)
+    }
+
+    #[test]
+    fn a_miner_command_sets_the_token_and_removes_the_passphrase() {
+        let cmd = miner_command("quip-cpu-sa", "tok");
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        assert!(
+            envs.contains(&(OsStr::new("QUIP_KEYSTORE_PASSPHRASE"), None)),
+            "the passphrase must be removed from the miner environment: {envs:?}"
+        );
+        assert!(
+            envs.contains(&(OsStr::new("QUIP_SESSION_TOKEN"), Some(OsStr::new("tok")))),
+            "the session token must reach the miner: {envs:?}"
+        );
     }
 
     #[test]

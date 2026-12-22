@@ -902,9 +902,12 @@ decrypt the keystore that `signer_key` names. These errors stop the start:
 |-------|-------|
 | An unset or empty variable | `keystore is encrypted; set QUIP_KEYSTORE_PASSPHRASE` |
 | A wrong passphrase, or a damaged file | `cannot decrypt keystore: wrong passphrase or damaged file` |
-| An unknown version or algorithm in the file | `unsupported keystore format: <what>` |
+| An unknown version or algorithm in the file, or Argon2id costs over the limits | `unsupported keystore format: <what>` |
 
-A plain keystore ignores the variable.
+A plain keystore ignores the variable. The plain format also covers the
+version 1 keystore that the v0.2 entrypoint wrote. The coordinator removes the
+variable from the environment of each miner that it starts, so miners do not
+receive the passphrase.
 
 No command converts a keystore in place or imports an existing seed into an
 encrypted keystore. To use an encrypted keystore, generate a new key
@@ -930,11 +933,12 @@ The encrypted format is version 2:
 
 | Step | Algorithm | Parameters |
 |------|-----------|------------|
-| Key derivation | Argon2id, version 0x13 | 64 MiB of memory, 3 passes, 1 lane, a 16-byte random salt, a 32-byte key |
+| Key derivation | Argon2id, version `0x13` | 64 MiB of memory, 3 passes, 1 lane, a 16-byte random salt, a 32-byte key |
 | Encryption | XChaCha20-Poly1305 | The derived key, a 24-byte random nonce, the 32-byte seed as plaintext |
 
 The coordinator reads the Argon2id costs from the file. A later file can use
-other costs.
+other costs. The coordinator refuses a file whose memory cost is over 4 GiB,
+or whose pass or lane count is over 16.
 
 ## Calibration
 

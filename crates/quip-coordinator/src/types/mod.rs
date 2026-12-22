@@ -5,6 +5,7 @@ pub mod calibration;
 pub mod family;
 pub mod hex;
 pub mod host;
+pub mod keystore;
 pub mod log;
 pub mod miner;
 pub mod order;
