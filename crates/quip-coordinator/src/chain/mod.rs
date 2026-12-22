@@ -24,7 +24,7 @@ pub use governance::set_family::{
     apply_family, dimer_1200, family_root_calls, plan_family, twisted_dimer, twisted_dimer_params,
     ExistingDefault, FamilyOutcome, FamilyPlan,
 };
-pub use mining::mempool::{job_orders_prefix, order_id_from_key};
+pub use mining::mempool::{open_orders_prefix, order_id_from_map_key};
 pub use mining::pool::decode_pending_proof;
 pub use mining::snapshot::round_root;
 pub use registration::account::{free_from_account_bytes, system_account_storage_key};
@@ -74,11 +74,26 @@ pub trait ChainClient: Send + Sync {
         topology_hash: Option<[u8; 32]>,
     ) -> Result<Option<MiningSnapshot>, ChainError>;
 
-    /// Fetch open mempool orders eligible for this miner.
-    async fn fetch_mempool_orders(
+    /// Open order ids in `QuantumComputeMempool.OpenOrders` at the head, ascending.
+    ///
+    /// This reads no `JobOrders` storage.
+    async fn fetch_open_order_ids(&self) -> Result<Vec<u64>, ChainError>;
+
+    /// Read `JobOrders` for `ids` at one head, in the order given.
+    ///
+    /// `None` means the order is gone, is not `Opened`, is past its expiry, or
+    /// is a `Bid` order that excludes `miner_account`. Any RPC or decode error
+    /// fails the whole call.
+    async fn fetch_mempool_orders_by_id(
         &self,
+        ids: &[u64],
         miner_account: [u8; 32],
-    ) -> Result<Vec<JobOrder>, ChainError>;
+    ) -> Result<Vec<(u64, Option<JobOrder>)>, ChainError>;
+
+    /// Accounts registered in `QuantumComputeMempool.Solvers` at the head.
+    ///
+    /// Each account is the last 32 bytes of a map key. This reads no values.
+    async fn fetch_solver_accounts(&self) -> Result<Vec<[u8; 32]>, ChainError>;
 
     /// Every `QuantumPow.submit_proof` waiting in the connected node's
     /// transaction pool. Other pool entries are skipped.

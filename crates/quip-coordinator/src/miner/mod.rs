@@ -77,8 +77,8 @@ pub trait SessionGate: Send + Sync {
     async fn reclaim(&self, miner_id: &str);
     /// The supervisor gave up on `miner_id`: remove it from the router and
     /// route its jobs to the miners that remain. A job nobody can take is
-    /// parked as unroutable, and a mempool order among them is also released
-    /// from `mempool_orders` so it becomes stageable again.
+    /// parked as unroutable. A mempool order nobody can take is not parked:
+    /// its slot frees, so the feeder can stage it again.
     async fn retire(&self, miner_id: &str);
 }
 

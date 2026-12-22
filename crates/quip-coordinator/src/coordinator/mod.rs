@@ -45,8 +45,23 @@ pub trait WorkSource: Send + Sync {
     /// The difficulty-decay inputs for `topology_hash`.
     async fn decay_params(&self, topology_hash: [u8; 32]) -> Result<Option<DecayParams>, String>;
 
-    /// Open mempool orders this miner may answer.
-    async fn mempool_orders(&self) -> Result<Vec<JobOrder>, String>;
+    /// Open mempool order ids at the head, ascending.
+    async fn open_order_ids(&self) -> Result<Vec<u64>, String>;
+
+    /// Mempool orders for `ids`, in the order given.
+    ///
+    /// `None` is an order this source will not stage: it is gone, closed,
+    /// expired, or a bid that excludes this solver.
+    async fn mempool_orders_by_id(
+        &self,
+        ids: &[u64],
+    ) -> Result<Vec<(u64, Option<JobOrder>)>, String>;
+
+    /// Accounts registered as mempool solvers.
+    async fn solver_accounts(&self) -> Result<Vec<[u8; 32]>, String>;
+
+    /// This coordinator's own solver account.
+    fn solver_account(&self) -> [u8; 32];
 
     /// Wait until the source has caught up with its network. `Err` carries
     /// why that could not be confirmed; the round goes on regardless.

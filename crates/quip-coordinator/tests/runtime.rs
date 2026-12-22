@@ -142,6 +142,7 @@ fn chain_env_params() -> ChainEnvParams {
         descriptor_filed: Arc::new(AtomicBool::new(false)),
         miner_registered: Arc::new(AtomicBool::new(false)),
         solver_registered: Arc::new(AtomicBool::new(false)),
+        mempool_enabled: true,
     }
 }
 
@@ -915,6 +916,8 @@ async fn feeder_drops_dead_generation_inflight_and_does_not_submit_it() {
 #[tokio::test]
 async fn feeder_registers_as_solver_once_per_round_and_stages_each_order_once() {
     let chain = FakeChain::new(ising_snapshot(), Some(mempool_order()));
+    // This account is the only registered solver, so the feeder is assigned the order.
+    chain.set_solver_accounts(vec![[0u8; 32]]);
     chain.set_solver_registration_result(Err(quip_coordinator::chain::ChainError::Unavailable(
         "rpc down".into(),
     )));
@@ -1463,6 +1466,8 @@ async fn viability_after(
 #[tokio::test]
 async fn runtime_submits_a_lease_winner_answers_an_order_and_shuts_down_clean() {
     let chain = Arc::new(FakeChain::new(ising_snapshot(), Some(mempool_order())));
+    // This account is the only registered solver, so the feeder is assigned the order.
+    chain.set_solver_accounts(vec![[0u8; 32]]);
     let params = RuntimeParams {
         max_submit_attempts: 5,
         sock_path: format!("/tmp/quip-rt-{}.sock", std::process::id()),

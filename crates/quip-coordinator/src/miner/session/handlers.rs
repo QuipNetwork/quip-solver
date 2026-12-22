@@ -58,6 +58,16 @@ pub struct SessionLink {
 }
 
 impl SessionLink {
+    /// A link for tests that call session events without a live miner.
+    #[cfg(test)]
+    pub(crate) fn for_test(miner_id: &str) -> Self {
+        let (tx, _rx) = mpsc::channel(1);
+        Self {
+            miner_id: miner_id.to_owned(),
+            tx,
+        }
+    }
+
     /// Send the miner an in-band `Shutdown` with `grace_ms`.
     pub async fn shutdown(&self, grace_ms: u32) {
         let _ = self.tx.send(Ok(shutdown_msg(grace_ms))).await;
