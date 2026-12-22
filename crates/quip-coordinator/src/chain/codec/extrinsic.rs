@@ -6,7 +6,7 @@ use sp_core::crypto::SecretStringError;
 use sp_core::Pair as _;
 use sp_crypto_hashing::blake2_256;
 
-use crate::types::hex::hex_decode;
+use crate::chain::codec::keystore::{decode_keystore, seed_from_hex, PASSPHRASE_ENV};
 
 /// Chain state required to build signed-extension extras / additional.
 #[derive(Clone, Debug)]
@@ -145,7 +145,7 @@ fn secret_uri_error_kind(error: &SecretStringError) -> &'static str {
 /// secret-URI parser, which substitutes the public `DEV_PHRASE` for an absent
 /// phrase and would turn `""` or `/data/keystore.json` into a dev account.
 enum SignerSource<'a> {
-    /// A keystore JSON file that holds `master_seed_hex`.
+    /// A keystore JSON file, plain or encrypted (see [`super::keystore`]).
     Keystore(&'a std::path::Path),
     /// A raw 32-byte seed given as hex.
     HexSeed([u8; 32]),
@@ -169,19 +169,6 @@ fn names_a_file(signer_key: &str) -> bool {
         || std::path::Path::new(signer_key)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-}
-
-/// A 32-byte seed from hex digits, refusing the all-zero seed.
-fn seed_from_hex(hex: &str, what: &str) -> Result<[u8; 32], String> {
-    let bytes = hex_decode(hex).map_err(|_| format!("{what} is not valid hex"))?;
-    let seed: [u8; 32] = bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| format!("{what} must be 32 bytes, got {}", bytes.len()))?;
-    if seed == [0u8; 32] {
-        return Err(format!("{what} is all zeros"));
-    }
-    Ok(seed)
 }
 
 fn classify_signer_key(signer_key: &str) -> Result<SignerSource<'_>, String> {
@@ -223,13 +210,8 @@ fn load_keystore(path: &std::path::Path) -> Result<[u8; 32], String> {
     }
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read keystore {}: {e}", path.display()))?;
-    let v: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("keystore json: {e}"))?;
-    let seed_hex = v
-        .get("master_seed_hex")
-        .and_then(|x| x.as_str())
-        .ok_or_else(|| "keystore missing master_seed_hex".to_string())?;
-    seed_from_hex(seed_hex, "the keystore master_seed")
+    let passphrase = std::env::var(PASSPHRASE_ENV).ok();
+    decode_keystore(&text, passphrase.as_deref())
 }
 
 /// Load a hybrid pair from signer material.
@@ -238,7 +220,8 @@ fn load_keystore(path: &std::path::Path) -> Result<[u8; 32], String> {
 /// that form:
 /// - a keystore JSON path: an existing path, or any value that looks like
 ///   one (`/abs`, `./rel`, `~`, `*.json`). The file must exist and hold a
-///   32-byte `master_seed_hex`.
+///   plain or encrypted keystore. An encrypted keystore reads its passphrase
+///   from `QUIP_KEYSTORE_PASSPHRASE`.
 /// - a 32-byte hex seed: 64 hex digits, or `0x` and hex digits.
 /// - a substrate secret URI: a BIP39 mnemonic with an optional derivation
 ///   path and password, or a `//DevUri` such as `//Alice`.
@@ -249,8 +232,8 @@ fn load_keystore(path: &std::path::Path) -> Result<[u8; 32], String> {
 ///
 /// # Errors
 /// Returns an error when the value is empty, names a keystore that cannot be
-/// read or parsed, holds a seed that is not 32 nonzero bytes, or is a secret
-/// URI that fails to derive a pair.
+/// read or parsed, cannot be decrypted, holds a seed that is not 32 nonzero
+/// bytes, or is a secret URI that fails to derive a pair.
 /// The error text never contains the key material.
 /// Secret URI errors name only a fixed error kind and omit parser payloads.
 pub fn load_hybrid_pair(signer_key: &str) -> Result<HybridPair, String> {

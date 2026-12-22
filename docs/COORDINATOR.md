@@ -867,6 +867,75 @@ never forwards keys such as `utilization` and `yielding` on argv.
 They already arrive in `backend_toml`, and sending them twice would put one
 operator value into two channels.
 
+## Signer keystore
+
+`quip-coordinator keygen --out PATH` writes the signer keystore. The keystore
+holds the 32-byte master seed. The coordinator derives the signing pair from
+that seed. The file has one of two formats.
+
+The plain format is the default: `{"master_seed_hex":"<64 hex digits>"}`.
+File mode 0600 and the operating system account boundary protect it. This is
+the same model as a Transport Layer Security (TLS) private key on a server.
+Anyone who can read the file has the key. Any process that runs as the
+coordinator user also has the key.
+
+The encrypted format protects copies of the file at rest: backups, a copied
+data directory, or a leaked volume snapshot. It gives no protection from a
+person who controls the running host, because that person can read the
+passphrase from the environment of the coordinator.
+
+Create an encrypted keystore with `--encrypt`. The passphrase comes from the
+`QUIP_KEYSTORE_PASSPHRASE` environment variable. `keygen` has no interactive
+prompt.
+
+```bash
+QUIP_KEYSTORE_PASSPHRASE=... quip-coordinator keygen --encrypt --out PATH
+```
+
+If the variable is unset or empty, `keygen --encrypt` exits with code 64. It
+prints `--encrypt needs QUIP_KEYSTORE_PASSPHRASE`.
+
+The coordinator reads the same variable at each start. It uses the variable to
+decrypt the keystore that `signer_key` names. These errors stop the start:
+
+| Cause | Error |
+|-------|-------|
+| An unset or empty variable | `keystore is encrypted; set QUIP_KEYSTORE_PASSPHRASE` |
+| A wrong passphrase, or a damaged file | `cannot decrypt keystore: wrong passphrase or damaged file` |
+| An unknown version or algorithm in the file | `unsupported keystore format: <what>` |
+
+A plain keystore ignores the variable.
+
+No command converts a keystore in place or imports an existing seed into an
+encrypted keystore. To use an encrypted keystore, generate a new key
+with `keygen --encrypt`. The new key is a new account, so register it as
+usual. Existing keys stay in the plain format, and the plain format keeps
+working.
+
+If you lose the passphrase, you lose the key. Nothing recovers the seed from
+an encrypted keystore without the passphrase. Keep the passphrase in a secret
+store, apart from the keystore backups.
+
+The Docker entrypoint generates the keystore on the first run. If
+`QUIP_KEYSTORE_PASSPHRASE` has a value, the entrypoint passes `--encrypt`.
+
+The encrypted format is version 2:
+
+```json
+{"version":2,
+ "kdf":{"name":"argon2id","m_kib":65536,"t":3,"p":1,"salt_hex":"<32 hex>"},
+ "cipher":{"name":"xchacha20poly1305","nonce_hex":"<48 hex>"},
+ "ciphertext_hex":"<96 hex>"}
+```
+
+| Step | Algorithm | Parameters |
+|------|-----------|------------|
+| Key derivation | Argon2id, version 0x13 | 64 MiB of memory, 3 passes, 1 lane, a 16-byte random salt, a 32-byte key |
+| Encryption | XChaCha20-Poly1305 | The derived key, a 24-byte random nonce, the 32-byte seed as plaintext |
+
+The coordinator reads the Argon2id costs from the file. A later file can use
+other costs.
+
 ## Calibration
 
 A miner that lists the `calibrate` feature in its capabilities can tune on
