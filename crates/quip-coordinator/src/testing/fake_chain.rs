@@ -16,12 +16,30 @@ use crate::types::snapshot::{DecayParams, MiningSnapshot};
 
 use async_trait::async_trait;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
+
+fn scripted_order_id(order: &JobOrder) -> Option<u64> {
+    if order.order_id.len() != 8 {
+        return None;
+    }
+    let bytes = order.order_id.get(..8)?;
+    let mut buf = [0u8; 8];
+    buf.copy_from_slice(bytes);
+    Some(u64::from_le_bytes(buf))
+}
 
 /// Test double: returns a scripted snapshot / order and records submits.
 pub struct FakeChain {
     snapshot: Mutex<Option<MiningSnapshot>>,
+    /// Scripted `OpenOrders` ids.
+    open_ids: Mutex<Vec<u64>>,
+    /// Scripted `JobOrders` values, looked up by the little-endian order id.
     orders: Mutex<Vec<JobOrder>>,
+    /// How many order ids `fetch_mempool_orders_by_id` was asked to read.
+    order_reads: AtomicUsize,
+    /// Scripted `QuantumComputeMempool.Solvers` accounts.
+    solver_accounts: Mutex<Vec<[u8; 32]>>,
     /// Scripted transaction-pool `submit_proof` entries (default empty).
     pending_proofs: Mutex<Vec<PendingProof>>,
     /// Captured proofs from [`ChainClient::submit_proof`].
@@ -73,6 +91,8 @@ pub struct FakeChain {
     solver_registration_result: Mutex<Result<RegistrationOutcome, ChainError>>,
     /// Calls that reached the `register_solver` submit path.
     solver_registration_submits: Mutex<usize>,
+    /// Set by every [`ChainClient::ensure_solver_registered`] call.
+    solver_registration_attempted: AtomicBool,
     /// How long each `submit_proof` takes before it returns.
     submit_delay: Mutex<std::time::Duration>,
     /// How long each `fetch_qblock_by_id` takes before it returns.
@@ -83,9 +103,14 @@ impl FakeChain {
     /// Build a fake chain with a fixed snapshot and optional single order.
     #[must_use]
     pub fn new(snapshot: MiningSnapshot, order: Option<JobOrder>) -> Self {
+        let orders: Vec<JobOrder> = order.into_iter().collect();
+        let open_ids = orders.iter().filter_map(scripted_order_id).collect();
         Self {
             snapshot: Mutex::new(Some(snapshot)),
-            orders: Mutex::new(order.into_iter().collect()),
+            open_ids: Mutex::new(open_ids),
+            orders: Mutex::new(orders),
+            order_reads: AtomicUsize::new(0),
+            solver_accounts: Mutex::new(Vec::new()),
             pending_proofs: Mutex::new(Vec::new()),
             submitted: Mutex::new(Vec::new()),
             submit_result: Mutex::new(Ok(SubmitReceipt::action_only(SubmitAction::Success))),
@@ -118,6 +143,7 @@ impl FakeChain {
             solver_registered: Mutex::new(false),
             solver_registration_result: Mutex::new(Ok(RegistrationOutcome::Registered)),
             solver_registration_submits: Mutex::new(0),
+            solver_registration_attempted: AtomicBool::new(false),
             submit_delay: Mutex::new(std::time::Duration::ZERO),
             qblock_read_delay: Mutex::new(std::time::Duration::ZERO),
         }
@@ -164,6 +190,12 @@ impl FakeChain {
         {
             *self.solver_registration_result.lock().unwrap() = result;
         }
+    }
+
+    /// Whether anything called [`ChainClient::ensure_solver_registered`].
+    #[must_use]
+    pub fn solver_registration_attempted(&self) -> bool {
+        self.solver_registration_attempted.load(Ordering::Relaxed)
     }
 
     /// How many `register_solver` extrinsics the fake chain was asked to submit.
@@ -283,7 +315,11 @@ impl FakeChain {
         }
     }
 
-    /// Replace the scripted open mempool orders.
+    /// Replace the scripted orders and the open ids parsed from them.
+    ///
+    /// An order whose id is not eight little-endian bytes is stored for lookup
+    /// and left off the open-id list. Call `set_open_order_ids` to script the
+    /// open list on its own.
     ///
     /// # Panics
     /// Panics if a prior holder poisoned this mutex.
@@ -293,8 +329,44 @@ impl FakeChain {
             reason = "test double; Mutex poison is a test failure"
         )]
         {
+            let open_ids = orders.iter().filter_map(scripted_order_id).collect();
             *self.orders.lock().unwrap() = orders;
+            *self.open_ids.lock().unwrap() = open_ids;
         }
+    }
+
+    /// Replace the scripted open order ids without changing stored orders.
+    ///
+    /// # Panics
+    /// Panics if a prior holder poisoned this mutex.
+    pub fn set_open_order_ids(&self, ids: Vec<u64>) {
+        #[expect(
+            clippy::unwrap_used,
+            reason = "test double; Mutex poison is a test failure"
+        )]
+        {
+            *self.open_ids.lock().unwrap() = ids;
+        }
+    }
+
+    /// Replace the scripted solver accounts.
+    ///
+    /// # Panics
+    /// Panics if a prior holder poisoned this mutex.
+    pub fn set_solver_accounts(&self, accounts: Vec<[u8; 32]>) {
+        #[expect(
+            clippy::unwrap_used,
+            reason = "test double; Mutex poison is a test failure"
+        )]
+        {
+            *self.solver_accounts.lock().unwrap() = accounts;
+        }
+    }
+
+    /// How many order ids `fetch_mempool_orders_by_id` has been asked to read.
+    #[must_use]
+    pub fn mempool_order_reads(&self) -> usize {
+        self.order_reads.load(Ordering::Relaxed)
     }
 
     /// Replace the scripted pool contents.
@@ -615,16 +687,47 @@ impl ChainClient for FakeChain {
         }
     }
 
-    async fn fetch_mempool_orders(
-        &self,
-        _miner_account: [u8; 32],
-    ) -> Result<Vec<JobOrder>, ChainError> {
+    async fn fetch_open_order_ids(&self) -> Result<Vec<u64>, ChainError> {
         #[expect(
             clippy::unwrap_used,
             reason = "test double; Mutex poison is a test failure"
         )]
         {
-            Ok(self.orders.lock().unwrap().clone())
+            let mut ids = self.open_ids.lock().unwrap().clone();
+            ids.sort_unstable();
+            Ok(ids)
+        }
+    }
+
+    async fn fetch_mempool_orders_by_id(
+        &self,
+        ids: &[u64],
+        _miner_account: [u8; 32],
+    ) -> Result<Vec<(u64, Option<JobOrder>)>, ChainError> {
+        let _ = self.order_reads.fetch_add(ids.len(), Ordering::Relaxed);
+        #[expect(
+            clippy::unwrap_used,
+            reason = "test double; Mutex poison is a test failure"
+        )]
+        let orders = self.orders.lock().unwrap();
+        let mut found = Vec::with_capacity(ids.len());
+        for id in ids {
+            let order = orders
+                .iter()
+                .find(|order| scripted_order_id(order) == Some(*id))
+                .cloned();
+            found.push((*id, order));
+        }
+        Ok(found)
+    }
+
+    async fn fetch_solver_accounts(&self) -> Result<Vec<[u8; 32]>, ChainError> {
+        #[expect(
+            clippy::unwrap_used,
+            reason = "test double; Mutex poison is a test failure"
+        )]
+        {
+            Ok(self.solver_accounts.lock().unwrap().clone())
         }
     }
 
@@ -690,6 +793,8 @@ impl ChainClient for FakeChain {
     }
 
     async fn ensure_solver_registered(&self) -> Result<RegistrationOutcome, ChainError> {
+        self.solver_registration_attempted
+            .store(true, Ordering::Relaxed);
         #[expect(
             clippy::unwrap_used,
             reason = "test double; Mutex poison is a test failure"
@@ -874,5 +979,42 @@ impl SyncSource for FakeChain {
                 .clone()
                 .map_err(ChainError::Unavailable)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FakeChain;
+    use crate::chain::ChainClient;
+    use crate::types::snapshot::{MiningSnapshot, TARGET_PROOF_BLOCKS};
+
+    fn snapshot() -> MiningSnapshot {
+        MiningSnapshot {
+            head_hash: [0; 32],
+            last_proof_block_hash: [7; 32],
+            topology_hash: vec![9; 32],
+            nodes: vec![0, 1],
+            edges: vec![(0, 1)],
+            allowed_h_milli: vec![0],
+            allowed_j_milli: vec![1000],
+            allowed_spin_milli: vec![-1000, 1000],
+            min_solutions: 1,
+            max_energy_milli: 0,
+            min_diversity_milli: 0,
+            block_number: 1,
+            spec_version: 117,
+            target_proof_blocks: TARGET_PROOF_BLOCKS,
+            family: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn open_order_ids_come_back_sorted() {
+        let chain = FakeChain::new(snapshot(), None);
+        chain.set_open_order_ids(vec![3, 1, 2]);
+        assert_eq!(
+            chain.fetch_open_order_ids().await.expect("ids"),
+            vec![1, 2, 3]
+        );
     }
 }

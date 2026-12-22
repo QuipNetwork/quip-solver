@@ -95,6 +95,12 @@ binary = "quip-cpu-sa"
 # min_throughput_advantage = 0.25  # skip a round only when the bar sits more than 25% above its jobs
 # participation_chance = 0.10      # join this share of rounds regardless, so every slot keeps getting measured
 
+# [mempool]
+# Stage open QuantumComputeMempool orders on capable miners. Set false to
+# mine qblocks only. The coordinator then skips solver registration and
+# reads no orders. Default: true.
+# enabled = true
+
 # Mining-attempt dashboard and indexer REST surface. Records every solved
 # model as JSONL under data_dir/<qblock_id>/attempts.jsonl and serves:
 #   GET /healthz, GET /qblocks, GET /<qblock_id>/attempts.jsonl

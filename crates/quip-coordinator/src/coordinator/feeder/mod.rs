@@ -1,6 +1,7 @@
 //! The feeder: follow the head, walk each round's readiness steps, and keep
 //! every miner's staged queue full. One file per job kind does the staging.
 
+mod assign;
 mod lease;
 mod mempool;
 mod pow;
@@ -950,8 +951,9 @@ pub async fn feeder_loop<E: WorkSource + ResultSink + ?Sized>(
             drop(st);
 
             // Mempool work rides alongside `PoW`. Solver registration is tried
-            // once per round and never holds mining off. Orders are read once
-            // per block after it succeeds: `submit_solution` refuses anyone else.
+            // once per round and never holds mining off. Each new block then
+            // stages the orders assigned to this solver, up to one open order
+            // per miner that is not calibrating.
             if solver_attempted != Some(generation) {
                 solver_attempted = Some(generation);
                 env.ensure_solver_registered().await;

@@ -15,7 +15,7 @@ mod queue;
 use queue::{reject_reason_name, DropLog, MinerQueue, DROP_LOG_INTERVAL};
 
 /// Capability envelope from the latest accepted miner advertisement.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MinerCaps {
     /// Backend name.
     pub backend: String,
@@ -216,6 +216,9 @@ fn maximum_degree(edges: impl Iterator<Item = (u32, u32)>) -> u32 {
     degrees.values().copied().max().unwrap_or(0)
 }
 
+/// Most mempool orders one miner may hold at once, staged or dispatched.
+pub(crate) const MEMPOOL_SLOTS_PER_MINER: usize = 1;
+
 /// Routes jobs to miners by capability, stages them, and gates dispatch on credits.
 #[derive(Debug, Default)]
 pub struct Router {
@@ -232,6 +235,13 @@ pub struct Router {
     /// Miners calibrating now. They get no job until calibration ends, and
     /// the credits they grant meanwhile keep counting.
     calibrating: HashSet<String>,
+    /// Moves when a miner registers, retires, or its capabilities change.
+    caps_epoch: u64,
+    /// Mempool job id to the miner that holds it. The job is staged or
+    /// dispatched. This map is the only count of mempool load.
+    pub mempool_in_flight: HashMap<Vec<u8>, String>,
+    /// Mempool jobs that left a miner and found no miner under the cap.
+    mempool_cap_drops: Vec<Vec<u8>>,
 }
 
 impl Router {
@@ -286,6 +296,32 @@ impl Router {
                 );
             }
         }
+        self.caps_epoch = self.caps_epoch.saturating_add(1);
+    }
+
+    /// Miner-set generation. The feeder retries unfit orders when this moves.
+    #[must_use]
+    pub fn caps_epoch(&self) -> u64 {
+        self.caps_epoch
+    }
+
+    /// Registered miners that are not calibrating.
+    #[must_use]
+    pub fn ready_miner_count(&self) -> usize {
+        self.ready_miner_ids().len()
+    }
+
+    /// Registered miners that are not calibrating, in id order.
+    #[must_use]
+    pub fn ready_miner_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .miners
+            .keys()
+            .filter(|id| !self.calibrating.contains(id.as_str()))
+            .cloned()
+            .collect();
+        ids.sort();
+        ids
     }
 
     /// Hold every job back from `miner_id` while it calibrates. Its staged
@@ -340,16 +376,51 @@ impl Router {
         reasons
     }
 
-    /// Like [`Router::route`], but never selects `exclude`. Used by
-    /// [`Router::on_reject`] so a rejected job is not re-staged onto the miner
-    /// that just rejected it.
+    /// Mempool jobs `miner` holds, staged or dispatched.
+    #[must_use]
+    pub fn mempool_held(&self, miner: &str) -> usize {
+        self.mempool_in_flight
+            .values()
+            .filter(|holder| holder.as_str() == miner)
+            .count()
+    }
+
+    /// Whether a mempool move is waiting to clear its read.
+    #[must_use]
+    pub(crate) fn mempool_cap_drop_pending(&self, job_id: &[u8]) -> bool {
+        self.mempool_cap_drops.iter().any(|id| id == job_id)
+    }
+
+    /// Mempool job ids that found no miner under the cap since the last take.
+    pub(crate) fn take_mempool_cap_drops(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.mempool_cap_drops)
+    }
+
+    /// Shrink one miner's node cap without the reroute `update_capabilities`
+    /// performs. Tests use this to reach [`Router::next_job`]'s reroute.
+    #[cfg(test)]
+    pub(crate) fn testing_set_max_nodes(&mut self, miner_id: &str, max_nodes: u32) {
+        if let Some(queue) = self.miners.get_mut(miner_id) {
+            queue.caps.max_nodes = max_nodes;
+        }
+    }
+
+    /// Stage `job` on a capable miner other than `exclude`.
+    ///
+    /// A job in [`Self::mempool_in_flight`] lands only on a miner under
+    /// [`MEMPOOL_SLOTS_PER_MINER`]. When no miner takes it, because no miner is
+    /// capable or every capable miner is at that cap, the id is recorded for
+    /// [`Self::take_mempool_cap_drops`] and the job is not parked. The feeder
+    /// can read the order from the chain again.
     fn route_excluding(
         &mut self,
         job: Job,
         exclude: Option<&str>,
         warn_unroutable: bool,
     ) -> Option<String> {
-        let mut candidates: Vec<String> = self
+        let job_id = job.job_id.clone();
+        let tracked = self.mempool_in_flight.remove(&job_id).is_some();
+        let mut capable: Vec<String> = self
             .miners
             .keys()
             .filter(|id| exclude != Some(id.as_str()) && self.is_capable(id, &job))
@@ -357,25 +428,46 @@ impl Router {
             .collect();
         // A calibrating miner is the last choice: the job would wait for its
         // calibration to end.
-        candidates.sort_by(|a, b| {
+        capable.sort_by(|a, b| {
             (self.calibrating.contains(a), a).cmp(&(self.calibrating.contains(b), b))
         });
-        if let Some(id) = candidates.first().cloned() {
-            if let Some(q) = self.miners.get_mut(&id) {
-                q.staged.push_back(job);
-            }
-            Some(id)
+        let chosen = if tracked {
+            capable
+                .into_iter()
+                .find(|id| self.mempool_held(id) < MEMPOOL_SLOTS_PER_MINER)
         } else {
-            if warn_unroutable && job_family(&job).is_some() {
-                tracing::warn!(
-                    reasons = ?self.ineligible_reasons(&job),
-                    pin = ?self.solver_pin,
-                    "no miner can take this family job"
-                );
+            capable.into_iter().next()
+        };
+        let mut pending = Some(job);
+        if let Some(id) = chosen {
+            if let Some(queue) = self.miners.get_mut(&id) {
+                if let Some(staged) = pending.take() {
+                    queue.staged.push_back(staged);
+                }
             }
-            self.unroutable.push(job);
-            None
+            if pending.is_none() {
+                if tracked {
+                    let _ = self.mempool_in_flight.insert(job_id, id.clone());
+                }
+                return Some(id);
+            }
         }
+        let job = pending?;
+        if tracked {
+            // No miner takes the mempool job. The caller clears the read.
+            // The job is not parked.
+            self.mempool_cap_drops.push(job_id);
+            return None;
+        }
+        if warn_unroutable && job_family(&job).is_some() {
+            tracing::warn!(
+                reasons = ?self.ineligible_reasons(&job),
+                pin = ?self.solver_pin,
+                "no miner can take this family job"
+            );
+        }
+        self.unroutable.push(job);
+        None
     }
 
     /// Replace a live envelope and re-route queued jobs that no longer fit.
@@ -384,6 +476,7 @@ impl Router {
         let Some(q) = self.miners.get_mut(miner_id) else {
             return false;
         };
+        let changed = q.caps != caps;
         q.caps = caps;
         q.unsupported_kinds.clear();
         q.rejected_families.clear();
@@ -396,6 +489,9 @@ impl Router {
             } else {
                 let _ = self.route_excluding(job, Some(miner_id), true);
             }
+        }
+        if changed {
+            self.caps_epoch = self.caps_epoch.saturating_add(1);
         }
         true
     }
@@ -511,6 +607,9 @@ impl Router {
     /// same miner fails again, and since the rejection grants its own replacement
     /// credit it would loop forever with a single miner. If no other miner can
     /// take it, the job lands in `unroutable` (dropped) rather than spinning.
+    /// A mempool job is not parked: its slot frees. When only the rejecting
+    /// miner could take it, the read is forgotten for an
+    /// [`RejectReason::Overloaded`] reject and kept for any other reason.
     pub fn on_reject(&mut self, miner_id: &str, job: Job, reason: i32) {
         if let Some(q) = self.miners.get_mut(miner_id) {
             // A family refusal covers that case only, so the miner keeps its
@@ -532,10 +631,20 @@ impl Router {
             }
         }
         let overloaded = reason == RejectReason::Overloaded as i32;
+        let job_id = job.job_id.clone();
+        let alternative = self
+            .miners
+            .keys()
+            .any(|id| id != miner_id && self.is_capable(id, &job));
         if self
             .route_excluding(job, Some(miner_id), !overloaded)
             .is_none()
         {
+            if !overloaded && !alternative {
+                // Only the rejecting miner could take this mempool job, and
+                // the reject is deterministic. The read stays recorded.
+                self.mempool_cap_drops.retain(|id| id != &job_id);
+            }
             tracing::debug!(
                 miner = %miner_id,
                 reason = %reject_reason_name(reason),
@@ -625,9 +734,11 @@ impl Router {
     /// queue. An unknown id returns an empty list.
     pub fn remove_miner(&mut self, miner_id: &str) -> Vec<Job> {
         let _ = self.calibrating.remove(miner_id);
-        self.miners
-            .remove(miner_id)
-            .map_or_else(Vec::new, |q| q.staged.into_iter().collect())
+        let Some(queue) = self.miners.remove(miner_id) else {
+            return Vec::new();
+        };
+        self.caps_epoch = self.caps_epoch.saturating_add(1);
+        queue.staged.into_iter().collect()
     }
 
     /// Capability envelope for a registered miner, if any.
@@ -649,6 +760,18 @@ impl Router {
         let mut ids: Vec<String> = self.miners.keys().cloned().collect();
         ids.sort();
         ids
+    }
+
+    /// Miner whose staged queue holds `job_id`, if any.
+    #[must_use]
+    pub fn staged_miner(&self, job_id: &[u8]) -> Option<String> {
+        self.miners.iter().find_map(|(id, queue)| {
+            queue
+                .staged
+                .iter()
+                .any(|job| job.job_id == job_id)
+                .then(|| id.clone())
+        })
     }
 
     /// Stage a job on a specific capable miner.
@@ -1055,6 +1178,30 @@ mod tests {
         r.reset_round_salts();
         assert_eq!(r.round_salts("lease"), 0);
         assert_eq!(r.round_salts("unknown"), 0);
+    }
+
+    /// A registration, a real capability change, and a retirement each move
+    /// the epoch. The same envelope, and removing an unknown id, do not.
+    #[test]
+    fn caps_epoch_moves_when_the_miner_set_or_its_caps_change() {
+        let mut router = Router::new();
+        assert_eq!(router.caps_epoch(), 0);
+        router.register_miner("a", caps_ising());
+        assert_eq!(router.caps_epoch(), 1);
+        assert!(router.update_capabilities("a", caps_ising()));
+        assert_eq!(
+            router.caps_epoch(),
+            1,
+            "the same caps do not move the epoch"
+        );
+        let mut bigger = caps_ising();
+        bigger.max_nodes = 2;
+        assert!(router.update_capabilities("a", bigger));
+        assert_eq!(router.caps_epoch(), 2);
+        assert!(router.remove_miner("missing").is_empty());
+        assert_eq!(router.caps_epoch(), 2, "an unknown id is not a retirement");
+        let _ = router.remove_miner("a");
+        assert_eq!(router.caps_epoch(), 3);
     }
 
     /// Removing a miner drops its entry and hands back its staged queue; the

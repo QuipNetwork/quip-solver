@@ -1,6 +1,6 @@
 [package]
 name = "quip-coordinator"
-version = "0.3.10-rc1"
+version = "0.3.10-rc2"
 edition = "2021"
 
 [[bin]]
@@ -88,7 +88,7 @@ quip-protocol = "0.0.17"
 quip-proto = "0.0.17"
 sp-core = { git = "https://github.com/QuipNetwork/polkadot-sdk.git", tag = "v0.4.0", default-features = false, features = ["std"] }
 parity-scale-codec = { version = "3.7.5", default-features = false, features = ["derive", "std"] }
-jsonrpsee = { version = "0.24", features = ["ws-client", "client-ws-transport-tls", "macros"] }
+jsonrpsee = { version = "0.24", features = ["ws-client", "client-ws-transport-tls", "macros", "server"] }
 blake2 = "0.10"
 twox-hash = "1.6"
 rand = "0.8"

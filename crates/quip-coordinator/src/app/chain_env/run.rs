@@ -145,6 +145,9 @@ pub fn run(config_path: &Path, cfg: CoordinatorConfig, log_level: LogLevel) -> S
         log_level,
         identity,
     };
+    if !cfg.mempool.enabled {
+        tracing::info!("mempool feeder disabled by [mempool].enabled = false; mining continues");
+    }
     let env = Arc::new(ChainEnv::new(
         chain,
         ChainEnvParams {
@@ -154,6 +157,7 @@ pub fn run(config_path: &Path, cfg: CoordinatorConfig, log_level: LogLevel) -> S
             descriptor_filed,
             miner_registered,
             solver_registered: Arc::new(AtomicBool::new(false)),
+            mempool_enabled: cfg.mempool.enabled,
         },
     ));
     tracing::info!(

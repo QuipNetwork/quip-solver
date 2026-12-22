@@ -235,7 +235,10 @@ pub(crate) fn parse_spec_version(rv: &Value) -> Result<u32, ChainError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chain::client::jsonrpsee::{rpc_request, RPC_CONNECT_TIMEOUT, RPC_REQUEST_TIMEOUT};
+    use crate::chain::client::jsonrpsee::{
+        JsonrpseeTransport, RPC_CONNECT_TIMEOUT, RPC_REQUEST_TIMEOUT,
+    };
+    use crate::chain::client::transport::RpcTransport;
 
     #[test]
     fn parse_spec_version_reads_the_number_and_rejects_absence() {
@@ -303,7 +306,7 @@ mod tests {
         let started = Instant::now();
         let outcome = tokio::time::timeout(
             budget,
-            rpc_request(&url, "system_health", JsonValue::Array(vec![])),
+            JsonrpseeTransport::default().request(&url, "system_health", JsonValue::Array(vec![])),
         )
         .await;
         assert!(outcome.is_ok(), "http blackhole call hung past {budget:?}");
@@ -342,7 +345,11 @@ mod tests {
             let started = Instant::now();
             let outcome = tokio::time::timeout(
                 single_endpoint_budget(),
-                rpc_request(&url, "system_health", JsonValue::Array(vec![])),
+                JsonrpseeTransport::default().request(
+                    &url,
+                    "system_health",
+                    JsonValue::Array(vec![]),
+                ),
             )
             .await;
             (outcome, started.elapsed())
