@@ -91,7 +91,7 @@ The `chain` module splits by concern:
 | Folder | Holds |
 |--------|-------|
 | `chain/client/` | `RealChainClient`, the RPC transport, storage reads, extrinsic watch, dry runs |
-| `chain/codec/` | SCALE types, extrinsic assembly, proof encoding |
+| `chain/codec/` | SCALE types, extrinsic assembly, proof encoding, the signer keystore format |
 | `chain/sign/` | Signing, submission, inclusion checks, failure explanation |
 | `chain/registration/` | Miner and solver registration, the node descriptor, funding, account reads |
 | `chain/mining/` | The snapshot, the challenge family, participation, proofs, the transaction pool, mempool orders |

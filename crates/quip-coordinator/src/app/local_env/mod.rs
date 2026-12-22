@@ -44,7 +44,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Instant;
 use tokio::net::UnixListener;
-use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio_stream::wrappers::UnixListenerStream;
 use tonic::transport::Server;
@@ -579,17 +578,17 @@ fn spawn_miner_session<E: SessionEvents + 'static>(
     });
 
     let socket_uri = format!("unix://{sock_path}");
-    let mut cmd = Command::new(spec.miner_bin);
+    // `miner_command` sets the session token and removes the keystore
+    // passphrase, as the supervised spawn does.
+    let mut cmd = crate::miner::process::miner_command(spec.miner_bin, &token);
     // The session flags — including `--device` when the entry carries one —
     // come from the supervised path's builder, so drive cannot drift from the
     // argv a real run produces. Only the governor flags below are drive's own.
-    let _ = cmd
-        .args(crate::miner::process::child_args(
-            spec.entry,
-            &socket_uri,
-            spec.log_level,
-        ))
-        .env("QUIP_SESSION_TOKEN", &token);
+    let _ = cmd.args(crate::miner::process::child_args(
+        spec.entry,
+        &socket_uri,
+        spec.log_level,
+    ));
     // Mechanism A: forward governor flags to the spawned miner's own CLI
     // (cuda/metal). Drive has no `backend_toml` to carry them, which is why
     // these are argv here and are not in the supervised path.

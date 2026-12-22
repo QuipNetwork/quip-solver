@@ -13,6 +13,7 @@ validators = ["ws://127.0.0.1:9944"]
 # The signing key: a keystore path (`quip-coordinator keygen --out PATH`), a
 # 32-byte hex seed, or a BIP39 mnemonic. Public dev keys such as //Alice are
 # refused, because any other node can sign as the same account.
+# To encrypt the keystore, see "Signer keystore" in docs/COORDINATOR.md.
 signer_key = "./keystore.json"
 # Host a peer uses to reach this node from outside the host. Required.
 # An empty string is not a host.

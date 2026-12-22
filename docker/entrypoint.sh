@@ -20,10 +20,16 @@ fi
 # First run: generate the signing keystore, as the v0.2 entrypoint did. Without
 # a usable signer the coordinator refuses to start. Mount your own keystore at
 # $QUIP_SIGNER_KEY to manage the key yourself; this step then does nothing.
-# signer_key in config.toml must name the same path.
+# signer_key in config.toml must name the same path. When
+# QUIP_KEYSTORE_PASSPHRASE is set and not empty, the new keystore is encrypted
+# with it, and the coordinator reads the same variable at each start.
 if [ ! -f "$KEYSTORE_FILE" ]; then
     echo "entrypoint: first run, generating hybrid keystore at $KEYSTORE_FILE"
-    quip-coordinator keygen --out "$KEYSTORE_FILE"
+    if [ -n "${QUIP_KEYSTORE_PASSPHRASE:-}" ]; then
+        quip-coordinator keygen --encrypt --out "$KEYSTORE_FILE"
+    else
+        quip-coordinator keygen --out "$KEYSTORE_FILE"
+    fi
 else
     echo "entrypoint: using existing keystore at $KEYSTORE_FILE"
 fi
