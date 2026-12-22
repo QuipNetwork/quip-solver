@@ -3355,7 +3355,7 @@ dependencies = [
 
 [[package]]
 name = "quip-coordinator"
-version = "0.3.10-rc3"
+version = "0.3.10-rc4"
 dependencies = [
  "argon2",
  "async-trait",
