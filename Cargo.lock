@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "quip-coordinator"
-version = "0.3.10-rc1"
+version = "0.3.10-rc2"
 dependencies = [
  "async-trait",
  "axum 0.8.9",
