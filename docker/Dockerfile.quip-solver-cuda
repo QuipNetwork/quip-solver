@@ -19,7 +19,7 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
-RUN cargo build --release -p quip-coordinator
+RUN cargo build --locked --release -p quip-coordinator
 
 # --- runtime (NVIDIA CUDA + Python) ---
 # Create the D-Wave venv here (same base as runtime) so /opt/venv/bin/python

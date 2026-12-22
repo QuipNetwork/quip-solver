@@ -61,14 +61,14 @@ RUN set -eux; \
     printf 'fn main() {}\n' > crates/quip-coordinator/src/main.rs; \
     mkdir -p crates/quip-mock-miner/src; \
     printf 'fn main() {}\n' > crates/quip-mock-miner/src/main.rs; \
-    cargo build --release -p quip-coordinator
+    cargo build --locked --release -p quip-coordinator
 
 # Real sources. Touch .rs files so cargo sees them as newer than the stub
 # build artifacts (host mtimes from git can be older than the stub RUN).
 # Only workspace crates recompile; external deps stay cached.
 COPY crates/ crates/
 RUN find crates -name '*.rs' -exec touch {} + \
-    && cargo build --release -p quip-coordinator
+    && cargo build --locked --release -p quip-coordinator
 
 # --- runtime ---
 FROM python:3.12-slim-bookworm
