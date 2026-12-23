@@ -12,7 +12,7 @@ Both shapes are specified and documented in the
 [quip-solver-core](https://gitlab.com/quip.network/quip-solver-core)
 repository: `SPEC.md` is the contract, the crate README covers the Rust
 `Sampler` path, and `examples/` holds a conformant mock solver in Rust, C++,
-Python, and TypeScript. Depend on `quip-solver-core = "0.0.17"` from crates.io
+Python, and TypeScript. Depend on `quip-solver-core = "0.0.18"` from crates.io
 for the Rust path, or on the `quip-solver-core` PyPI wheel for Python. A
 solver is conformant when the repo's `quip-solver-drive` binary reports a
 conformant session against it.
@@ -73,8 +73,9 @@ Publish one asset per architecture named `<binary>-<arch>`
 `config.toml`'s `binary` field and the coordinator's `PATH` lookup expect. A
 real fetch stays inert until the miner repository has cut its first release.
 
-Miners must speak protocol v2, defined by `PROTOCOL_VERSION`.
-The coordinator rejects other versions during the `Hello` handshake.
+A miner built on quip-solver-core 0.0.18 speaks protocol version 3, defined by
+`PROTOCOL_VERSION`. The coordinator also accepts version 2 and rejects other
+versions during the `Hello` handshake.
 
 ## Testing a new miner
 

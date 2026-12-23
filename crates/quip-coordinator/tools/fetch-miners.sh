@@ -16,6 +16,12 @@
 #               pin one miner repo to a release tag instead of taking its
 #               newest. One variable per repo because the miners version
 #               independently. Leave them unset for the normal case.
+#   MINERS_CHANNEL
+#               which release each repo's newest is taken from:
+#                 beta      (default) the newest release, release candidates
+#                           included.
+#                 stable    the newest final release (vX.Y.Z). A final
+#                           coordinator release bundles only final miners.
 #   MINER_SET   which miners to fetch:
 #                 auto      (default) derive from this host's OS/arch —
 #                           Linux -> cpu (+cuda if amd64, optional);
@@ -45,13 +51,27 @@ set -euo pipefail
 API="https://gitlab.com/api/v4"
 GROUP="quip.network"
 
-# Newest release tag for one miner repo, or empty when it has never cut one.
-# `per_page=1` asks for the most recent release, and the API orders newest
-# first.
+MINERS_CHANNEL="${MINERS_CHANNEL:-beta}"
+case "$MINERS_CHANNEL" in
+beta | stable) ;;
+*)
+  echo "unknown MINERS_CHANNEL '$MINERS_CHANNEL' (want: beta|stable)" >&2
+  exit 1
+  ;;
+esac
+
+# Newest release tag on MINERS_CHANNEL for one miner repo, or empty when it has
+# none. The API orders releases newest first. The stable channel looks back 50
+# releases for a final tag, which spans every rc series so far.
 latest_tag() {
-  curl --fail --silent --show-error \
-    "${API}/projects/${GROUP}%2F${1}/releases?per_page=1" |
-    sed -n 's/.*"tag_name":"\([^"]*\)".*/\1/p' | head -n 1
+  local tags
+  tags="$(curl --fail --silent --show-error \
+    "${API}/projects/${GROUP}%2F${1}/releases?per_page=50" |
+    grep -o '"tag_name":"[^"]*"' | sed 's/^"tag_name":"\(.*\)"$/\1/')"
+  if [ "$MINERS_CHANNEL" = stable ]; then
+    tags="$(printf '%s\n' "$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+  fi
+  printf '%s\n' "$tags" | head -n 1
 }
 
 # Tag for one miner: an explicit env pin when set, otherwise that repo's newest
@@ -81,7 +101,7 @@ miner_tag() {
   fi
   tag="$(latest_tag "$repo")" || true
   if [ -z "$tag" ]; then
-    echo "no release found for ${repo}; set ${var} to pin one" >&2
+    echo "no ${MINERS_CHANNEL} release found for ${repo}; set ${var} to pin one" >&2
     return 1
   fi
   printf '%s\n' "$tag"

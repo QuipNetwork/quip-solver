@@ -1493,6 +1493,8 @@ async fn runtime_submits_a_lease_winner_answers_an_order_and_shuts_down_clean() 
             heartbeat_s: 15,
             reconnect_window_s: 60,
             backend_toml: String::new(),
+            beta_range: None,
+            beta_schedule: 0,
         },
     };
     let (trigger_tx, trigger_rx) = oneshot::channel::<()>();
@@ -1635,6 +1637,8 @@ async fn mock_miner_calibrates_then_mines() {
             heartbeat_s: 15,
             reconnect_window_s: 60,
             backend_toml: String::new(),
+            beta_range: None,
+            beta_schedule: 0,
         },
     };
     let (trigger_tx, trigger_rx) = oneshot::channel::<()>();

@@ -1583,3 +1583,126 @@ async fn duplicate_calibrate_done_is_ignored() {
         "{output}"
     );
 }
+
+/// Run a session that sends only `Hello` and return every message the
+/// coordinator sent back.
+async fn handshake_replies(session_token: &str, protocol_version: u32) -> Vec<coord_msg::Msg> {
+    use quip_proto::v1::Hello;
+
+    let mut st = CoordinatorState::new();
+    let _ = st
+        .sessions
+        .expected_tokens
+        .insert("m".to_owned(), "token".to_owned());
+    let state = Arc::new(Mutex::new(st));
+    let mut inbound = tokio_stream::iter([Ok(MinerMsg {
+        msg: Some(miner_msg::Msg::Hello(Hello {
+            miner_id: "m".to_owned(),
+            session_token: session_token.to_owned(),
+            capabilities: Some(Capabilities {
+                protocol_version,
+                max_nodes: 100,
+                ..Capabilities::default()
+            }),
+        })),
+    })]);
+    let (tx, mut rx) = mpsc::channel(16);
+    run_session(
+        &mut inbound,
+        &tx,
+        Arc::clone(&state),
+        service(&state, Arc::new(FakeChain::new(lease_snapshot(), None))),
+        Arc::new(CancelTiming::default()),
+    )
+    .await;
+    drop(tx);
+    let mut replies = Vec::new();
+    while let Some(reply) = rx.recv().await {
+        if let Some(msg) = reply.expect("ok").msg {
+            replies.push(msg);
+        }
+    }
+    replies
+}
+
+#[tokio::test]
+async fn welcome_carries_the_protocol_version_the_solver_states() {
+    for version in [2, 3] {
+        let replies = handshake_replies("token", version).await;
+        let Some(coord_msg::Msg::Welcome(welcome)) = replies.first() else {
+            panic!("version {version}: expected Welcome first, got {replies:?}");
+        };
+        assert_eq!(welcome.protocol_version, version);
+        assert!(
+            matches!(replies.get(1), Some(coord_msg::Msg::Configure(_))),
+            "version {version}: Configure follows Welcome"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unsupported_protocol_gets_welcome_on_the_latest_version_and_nothing_else() {
+    for version in [1, 4] {
+        let replies = handshake_replies("token", version).await;
+        let [coord_msg::Msg::Welcome(welcome)] = replies.as_slice() else {
+            panic!("version {version}: expected only Welcome, got {replies:?}");
+        };
+        assert_eq!(welcome.protocol_version, PROTOCOL_VERSION);
+    }
+}
+
+#[tokio::test]
+async fn bad_token_gets_no_reply_on_any_protocol() {
+    for version in [2, 3, 4] {
+        assert!(handshake_replies("wrong", version).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn capability_snapshots_on_either_supported_protocol_apply() {
+    use quip_proto::v1::Hello;
+
+    for version in [2, 3] {
+        let mut st = CoordinatorState::new();
+        let _ = st
+            .sessions
+            .expected_tokens
+            .insert("m".to_owned(), "token".to_owned());
+        let state = Arc::new(Mutex::new(st));
+        let caps = Capabilities {
+            protocol_version: version,
+            max_nodes: 64,
+            ..Capabilities::default()
+        };
+        let frame = |msg: miner_msg::Msg| MinerMsg { msg: Some(msg) };
+        let mut inbound = tokio_stream::iter(
+            [
+                frame(miner_msg::Msg::Hello(Hello {
+                    miner_id: "m".to_owned(),
+                    session_token: "token".to_owned(),
+                    capabilities: Some(caps.clone()),
+                })),
+                frame(miner_msg::Msg::Capabilities(Capabilities {
+                    max_nodes: 128,
+                    ..caps
+                })),
+            ]
+            .map(Ok),
+        );
+        let (tx, _rx) = mpsc::channel(16);
+        run_session(
+            &mut inbound,
+            &tx,
+            Arc::clone(&state),
+            service(&state, Arc::new(FakeChain::new(lease_snapshot(), None))),
+            Arc::new(CancelTiming::default()),
+        )
+        .await;
+        let st = state.lock().await;
+        assert_eq!(
+            st.router.caps("m").map(|c| c.max_nodes),
+            Some(128),
+            "version {version}"
+        );
+    }
+}

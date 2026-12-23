@@ -67,6 +67,9 @@ RUN userdel --remove ubuntu 2>/dev/null || true; \
 COPY --from=builder /src/target/release/quip-coordinator /usr/local/bin/quip-coordinator
 
 # Copied before the venv RUN below, which reads the dwave pin out of it.
+# beta takes each miner repo's newest release; stable takes its newest
+# final release. CI passes stable for a final release tag.
+ARG MINERS_CHANNEL=beta
 COPY crates/quip-coordinator/tools/fetch-miners.sh /usr/local/bin/fetch-miners.sh
 
 # Venv on the runtime interpreter (ubuntu24.04 /usr/bin/python3), not bookworm.

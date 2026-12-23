@@ -298,6 +298,9 @@ verify-fetch-miners:
     MOVE_LATEST: "1"
     MOVE_STABLE: "1"
     MOVE_BETA: "1"
+    # A final release bundles only final miner releases. Each candidate, and
+    # each branch build, takes every miner repo's newest release.
+    MINERS_CHANNEL: "stable"
 
 .rc-tag-rule: &rc-tag-rule
   if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+-rc\d+$/
@@ -344,6 +347,7 @@ image-quip-solver-amd64:
         --dockerfile "$CI_PROJECT_DIR/docker/Dockerfile.quip-solver" \
         --build-arg "TARGETARCH=amd64" \
         --build-arg "QUIP_DOCKER_IMAGE=$IMAGE:$TAG" \
+        --build-arg "MINERS_CHANNEL=${MINERS_CHANNEL:-beta}" \
         $KANIKO_LIB_IGNORE \
         $DEST
 
@@ -368,6 +372,7 @@ image-quip-solver-arm64:
         --dockerfile "$CI_PROJECT_DIR/docker/Dockerfile.quip-solver" \
         --build-arg "TARGETARCH=arm64" \
         --build-arg "QUIP_DOCKER_IMAGE=$IMAGE:$TAG" \
+        --build-arg "MINERS_CHANNEL=${MINERS_CHANNEL:-beta}" \
         $KANIKO_EXTRA \
         $DEST
 
@@ -426,6 +431,7 @@ image-quip-solver-cuda:
         --context "$CI_PROJECT_DIR" \
         --dockerfile "$CI_PROJECT_DIR/docker/Dockerfile.quip-solver-cuda" \
         --build-arg "QUIP_DOCKER_IMAGE=$IMAGE:$TAG" \
+        --build-arg "MINERS_CHANNEL=${MINERS_CHANNEL:-beta}" \
         $KANIKO_LIB_IGNORE \
         $DEST
 
@@ -515,6 +521,7 @@ bundle-darwin-arm64:
   image: $TOOLCHAIN_IMAGE
   tags: [linux, amd64]
   rules:
+    - *release-tag-rule
     - if: $CI_COMMIT_TAG
   needs: [{job: dependency-gate, optional: true}, build-coordinator-darwin-arm64]
   before_script: []

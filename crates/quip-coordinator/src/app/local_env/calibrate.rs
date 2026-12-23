@@ -312,6 +312,8 @@ pub async fn calibrate_miner(
             heartbeat_s: 15,
             reconnect_window_s: 60,
             backend_toml: String::new(),
+            beta_range: None,
+            beta_schedule: 0,
         },
     };
     let mut st = crate::coordinator::state::CoordinatorState::new();

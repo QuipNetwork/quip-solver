@@ -71,6 +71,8 @@ mod protocol_version {
                 heartbeat_s: 15,
                 reconnect_window_s: 60,
                 backend_toml: String::new(),
+                beta_range: None,
+                beta_schedule: 0,
             },
         );
         let chain = Arc::new(FakeChain::new(
@@ -145,45 +147,49 @@ mod protocol_version {
         replies
     }
 
-    /// Protocol 1, an unknown future version, and a `Hello` without capabilities
-    /// each close the stream without `Welcome`. None of them poisons the miner:
-    /// the current version is welcomed on the next session.
+    /// Versions 2 and 3 each get `Welcome` on their own version. Protocol 1, an
+    /// unknown future version, and a `Hello` without capabilities get `Welcome`
+    /// on the latest version, which the solver contract says the miner then
+    /// refuses. None of them poisons the miner: each later session gets its own
+    /// answer.
     #[tokio::test]
-    async fn only_the_current_protocol_version_is_welcomed() {
-        let replies = first_replies(&[
-            Some(1),
-            Some(PROTOCOL_VERSION + 1),
-            None,
-            Some(PROTOCOL_VERSION),
-        ])
-        .await;
-        let [v1, future, no_capabilities, current] = replies.as_slice() else {
-            panic!("expected four replies, got {replies:?}");
-        };
+    async fn welcome_states_the_session_version_or_the_latest() {
+        let replies =
+            first_replies(&[Some(1), Some(PROTOCOL_VERSION + 1), None, Some(2), Some(3)]).await;
+        let versions: Vec<Option<u32>> = replies
+            .iter()
+            .map(|reply| match reply {
+                Some(coord_msg::Msg::Welcome(welcome)) => Some(welcome.protocol_version),
+                _ => None,
+            })
+            .collect();
         assert_eq!(
-            *v1, None,
-            "protocol 1 must close the stream without Welcome"
-        );
-        assert_eq!(*future, None, "an unknown version must close the stream");
-        assert_eq!(
-            *no_capabilities, None,
-            "a Hello without capabilities must close the stream without Welcome"
-        );
-        assert!(
-            matches!(current, Some(coord_msg::Msg::Welcome(_))),
-            "got {current:?}"
+            versions,
+            [
+                Some(PROTOCOL_VERSION),
+                Some(PROTOCOL_VERSION),
+                Some(PROTOCOL_VERSION),
+                Some(2),
+                Some(3),
+            ],
+            "replies: {replies:?}"
         );
     }
 
-    /// Published capability additions preserve protocol-2 wire semantics.
+    /// Published capability additions keep the same wire semantics on every
+    /// version the coordinator accepts.
     #[test]
-    fn capability_additions_keep_protocol_2_wire_semantics() {
+    fn capability_additions_keep_wire_semantics_on_each_supported_version() {
         use prost::Message;
+        use quip_protocol::session::COORDINATOR_PROTOCOL_VERSIONS;
 
-        assert_eq!(PROTOCOL_VERSION, 2);
-        for degree in [None, Some(0), Some(20)] {
+        assert_eq!(COORDINATOR_PROTOCOL_VERSIONS, [2, 3]);
+        for (protocol_version, degree) in COORDINATOR_PROTOCOL_VERSIONS
+            .into_iter()
+            .flat_map(|v| [None, Some(0), Some(20)].map(|d| (v, d)))
+        {
             let caps = Capabilities {
-                protocol_version: PROTOCOL_VERSION,
+                protocol_version,
                 max_degree: degree,
                 ..Capabilities::default()
             };
