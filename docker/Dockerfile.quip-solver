@@ -31,6 +31,9 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 # crates/qpp of the same repository. The pip install does not build it, so
 # this step builds it from the same tag. Without the binary the miner reports
 # raw reads alone.
+# beta takes each miner repo's newest release; stable takes its newest
+# final release. CI passes stable for a final release tag.
+ARG MINERS_CHANNEL=beta
 COPY crates/quip-coordinator/tools/fetch-miners.sh /tmp/fetch-miners.sh
 RUN python -m venv /opt/venv \
     && DWAVE_TAG="$(bash /tmp/fetch-miners.sh --print-tag dwave)" \
@@ -110,6 +113,9 @@ RUN python -m compileall -q -f --invalidation-mode unchecked-hash /opt/venv/lib 
 # This pulls the production kernels (sa, gibbs, sb) plus every experimental
 # kernel the cpu release carries; experimental ones that are absent are skipped
 # rather than failing the build.
+# beta takes each miner repo's newest release; stable takes its newest
+# final release. CI passes stable for a final release tag.
+ARG MINERS_CHANNEL=beta
 COPY crates/quip-coordinator/tools/fetch-miners.sh /usr/local/bin/fetch-miners.sh
 RUN TARGETARCH="${TARGETARCH}" MINER_SET=cpu \
     bash /usr/local/bin/fetch-miners.sh /usr/local/bin

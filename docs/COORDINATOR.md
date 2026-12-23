@@ -703,9 +703,16 @@ miner's side.
 
 ### Protocol version
 
-The coordinator accepts only protocol v2, defined by `PROTOCOL_VERSION`.
-A miner must set `Hello.capabilities.protocol_version` to that value.
-The handshake rejects other versions by closing the session without a reply.
+The coordinator accepts protocol versions 2 and 3, the list in
+`COORDINATOR_PROTOCOL_VERSIONS`. A miner states one version in
+`Hello.capabilities.protocol_version`, and `Welcome` carries the same version.
+The coordinator sends no beta ladder fields, so both versions run the same
+session.
+
+A miner that states another version gets `Welcome` on version 3 and nothing
+else. The miner then sends `Fatal` and exits with code 64. A miner with a bad
+session token gets no reply. In both cases the coordinator logs the rejection
+with the offered version and closes the session.
 
 ## Salt lease staging
 

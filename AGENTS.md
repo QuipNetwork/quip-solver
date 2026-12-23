@@ -5,7 +5,7 @@ Cross-tool instructions for AI coding assistants (Claude Code, Codex, Cursor, Ge
 QuIP v0.3 is a Rust workspace. The coordinator owns chain access and work routing.
 It spawns and supervises the miner subprocesses that do the sampling.
 The miner binaries ship from their own repos. The solver contract lives in
-`quip.network/quip-solver-core` and is consumed from crates.io at v0.0.17.
+`quip.network/quip-solver-core` and is consumed from crates.io at v0.0.18.
 It supplies the wire protocol, consensus primitives, and solver session loop.
 
 For deeper detail, see the companion guides: `docs/COORDINATOR.md` covers how the coordinator works, and `docs/NEWMINER.md` covers adding a new miner. The solver contract itself is specified in the quip-solver-core repo (`SPEC.md`).
@@ -26,7 +26,7 @@ For deeper detail, see the companion guides: `docs/COORDINATOR.md` covers how th
 - `docker/` — image builds (`Dockerfile.quip-solver`, `Dockerfile.quip-solver-cuda`), `entrypoint.sh`, and `config.toml`.
 - `docs/` — the guides: `ARCHITECTURE.md`, `COORDINATOR.md`, `NEWMINER.md`, `CHAINSTORAGE.md`, and `VERSIONING.md` (the release-tag standard).
 
-The miner binaries live in their own repos: `quip.network/quip-solver-{cpu,cuda,metal,dwave}`. The `quip-proto` (wire types), `quip-protocol` (consensus math), `quip-solver-core` (`Sampler` trait + session loop), and `ising-generators` crates come from crates.io at v0.0.17. Their source repo is `quip.network/quip-solver-core`, which also publishes the `quip-solver-core` Python wheel the D-Wave miner uses.
+The miner binaries live in their own repos: `quip.network/quip-solver-{cpu,cuda,metal,dwave}`. The `quip-proto` (wire types), `quip-protocol` (consensus math), `quip-solver-core` (`Sampler` trait + session loop), and `ising-generators` crates come from crates.io at v0.0.18. Their source repo is `quip.network/quip-solver-core`, which also publishes the `quip-solver-core` Python wheel the D-Wave miner uses.
 
 ## CUDA card support requirement
 
@@ -171,7 +171,7 @@ in the `--report` JSONL file. The `best_energy_milli` field describes the divers
 selection. See `docs/COORDINATOR.md` for units, missing-energy values, and lease
 summaries.
 
-The config registers miners and their launch plan. Each backend section (`[cpu]`, `[cuda.N]`, `[metal]`, `[dwave]`) becomes one supervised subprocess. `binary` selects the executable: `quip-cpu-sa`, the chromatic `quip-cpu-gibbs`, `quip-cpu-sb`, or one of quip-solver-cpu's experimental kernels when that release published it. See `crates/quip-coordinator/config.toml.example`. `crates/quip-coordinator/tools/fetch-miners.sh` fetches the miner binaries per host from the standalone repos. The coordinator resolves them on `PATH` or by absolute path.
+The config registers miners and their launch plan. Each backend section (`[cpu]`, `[cuda.N]`, `[metal]`, `[dwave]`) becomes one supervised subprocess. `binary` selects the executable: `quip-cpu-sa`, the chromatic `quip-cpu-gibbs`, `quip-cpu-sb`, or one of quip-solver-cpu's experimental kernels when that release published it. See `crates/quip-coordinator/config.toml.example`. `crates/quip-coordinator/tools/fetch-miners.sh` fetches the miner binaries per host from the standalone repos. It takes each repo's newest release. With `MINERS_CHANNEL=stable` it takes the newest final release, and CI sets that for a final coordinator tag. The coordinator resolves them on `PATH` or by absolute path.
 
 The `[calibration]` section tunes miners that list the `calibrate` feature. The
 coordinator reads the newest winners once at startup and sends them to each such
