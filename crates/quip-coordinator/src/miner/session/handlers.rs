@@ -6,7 +6,7 @@ use super::state::SessionHost;
 use super::stream::{coord, shutdown_msg};
 use crate::miner::SessionEvents;
 use quip_proto::v1::{coord_msg, miner_msg, Configure, CoordMsg, MinerMsg, Welcome};
-use quip_protocol::session::PROTOCOL_VERSION;
+use quip_protocol::session::{COORDINATOR_PROTOCOL_VERSIONS, PROTOCOL_VERSION};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, Mutex};
@@ -109,7 +109,10 @@ pub async fn run_session<S: SessionHost, E: SessionEvents>(
             .cloned()
             .unwrap_or_default();
         let token_ok = !expected.is_empty() && hello.session_token == expected;
-        let protocol_ok = hello.capabilities.is_some() && caps.protocol_version == PROTOCOL_VERSION;
+        // A solver speaks one version. Run the session on that version when the
+        // coordinator supports it.
+        let protocol_ok = hello.capabilities.is_some()
+            && COORDINATOR_PROTOCOL_VERSIONS.contains(&caps.protocol_version);
         let configure = sessions
             .configure
             .get(&miner_id)
@@ -120,12 +123,13 @@ pub async fn run_session<S: SessionHost, E: SessionEvents>(
                 heartbeat_s: 15,
                 reconnect_window_s: 60,
                 backend_toml: String::new(),
+                beta_range: None,
+                beta_schedule: 0,
             });
         (token_ok, protocol_ok, configure)
     };
 
     if !token_ok || !protocol_ok {
-        // Drop the stream; well-behaved miners exit 77 on handshake failure.
         // Say why: a rejected miner is otherwise invisible from both sides —
         // the coordinator drops the stream and the miner only sees EOF.
         tracing::warn!(
@@ -134,8 +138,19 @@ pub async fn run_session<S: SessionHost, E: SessionEvents>(
             protocol_ok,
             capabilities_present = hello.capabilities.is_some(),
             offered_protocol = ?hello.capabilities.as_ref().map(|c| c.protocol_version),
+            supported_protocols = ?COORDINATOR_PROTOCOL_VERSIONS,
             "miner handshake rejected; dropping session"
         );
+        // An authenticated solver on an unsupported version gets `Welcome` on
+        // the latest version, as the solver contract requires. The solver then
+        // sends `Fatal` and exits with code 64. A bad token gets nothing.
+        if token_ok {
+            let _ = tx
+                .send(Ok(coord(coord_msg::Msg::Welcome(Welcome {
+                    protocol_version: PROTOCOL_VERSION,
+                }))))
+                .await;
+        }
         return;
     }
 
@@ -144,7 +159,7 @@ pub async fn run_session<S: SessionHost, E: SessionEvents>(
     // 2. Welcome + Configure (+ Topology if cached)
     if tx
         .send(Ok(coord(coord_msg::Msg::Welcome(Welcome {
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: caps.protocol_version,
         }))))
         .await
         .is_err()

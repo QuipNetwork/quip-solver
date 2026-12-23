@@ -288,6 +288,8 @@ pub(crate) fn drive_entry(args: &DriveArgs) -> LaunchEntry {
             heartbeat_s: 15,
             reconnect_window_s: 60,
             backend_toml: String::new(),
+            beta_range: None,
+            beta_schedule: 0,
         },
     }
 }

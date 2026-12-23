@@ -109,6 +109,10 @@ pub(super) fn make_configure(table: &toml::Table) -> Configure {
         heartbeat_s: u32_of("heartbeat_s", 15),
         reconnect_window_s: u32_of("reconnect_window_s", 60),
         backend_toml: toml::to_string(&passthrough).unwrap_or_default(),
+        // No beta ladder: the solver derives the range from the coefficients
+        // and runs its default schedule. Only a version 3 session reads these.
+        beta_range: None,
+        beta_schedule: 0,
     }
 }
 

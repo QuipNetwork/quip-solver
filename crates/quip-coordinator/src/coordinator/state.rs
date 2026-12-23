@@ -9,7 +9,7 @@ use crate::miner::session::stream::shutdown_msg;
 use crate::types::order::JobOrder;
 use crate::types::topology::Topology;
 use quip_proto::v1::{coord_msg, Capabilities, RejectReason};
-use quip_protocol::session::PROTOCOL_VERSION;
+use quip_protocol::session::COORDINATOR_PROTOCOL_VERSIONS;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -315,7 +315,7 @@ impl CoordinatorState {
 
     /// Apply a compatible snapshot and wake dispatchers without granting credits.
     pub(crate) fn apply_capabilities(&mut self, miner_id: &str, caps: &Capabilities) -> bool {
-        if caps.protocol_version != PROTOCOL_VERSION {
+        if !COORDINATOR_PROTOCOL_VERSIONS.contains(&caps.protocol_version) {
             tracing::warn!(
                 miner = %miner_id,
                 offered_protocol = caps.protocol_version,
