@@ -256,98 +256,161 @@ where
 {
     let mut remaining = params.timeout;
     let mut backoff = BACKOFF_START;
-    // Every path through the loop body assigns this before the budget check
-    // reads it, so it needs no seed value.
-    let mut last_note;
-    // Last balance actually read. `None` while the chain has never answered,
-    // which is distinct from "read zero".
-    let mut last_balance: Option<u128> = None;
-    let mut attempt: u32 = 0;
-    let mut announced = false;
+    let mut state = FundingLoopState::default();
 
     loop {
-        attempt = attempt.saturating_add(1);
-
-        // The on-chain balance is authoritative and is re-read every pass: an
-        // earlier mint may have settled, and a validator that was still booting
-        // may have come up.
-        match chain.free_balance(account).await {
-            Ok(balance) => {
-                last_balance = Some(balance);
-                if balance >= params.min_balance {
-                    if attempt == 1 {
-                        tracing::trace!(balance, "miner account already funded");
-                    } else {
-                        tracing::info!(balance, attempt, "miner account is now funded");
-                    }
-                    return Ok(balance);
-                }
-                // Short, and nothing to top up from. Retrying cannot change
-                // that, so fail now rather than burn the whole budget.
-                let Some(faucet) = faucet else {
-                    return Err(FundingError::Underfunded {
-                        balance,
-                        threshold: params.min_balance,
-                    });
-                };
-                if !announced {
-                    tracing::warn!(
-                        balance,
-                        threshold = params.min_balance,
-                        top_up = params.top_up,
-                        timeout_s = params.timeout.as_secs(),
-                        "miner account is underfunded; requesting funds from the faucet"
-                    );
-                    announced = true;
-                }
-                match faucet.request(account, params.top_up).await {
-                    Ok(()) => last_note = "requested".into(),
-                    // Retrying a malformed or banned request cannot help.
-                    Err(FaucetError::Permanent(e)) => return Err(FundingError::FaucetRejected(e)),
-                    Err(e @ (FaucetError::AlreadyFunded(_) | FaucetError::Transient(_))) => {
-                        last_note = e.to_string();
-                    }
-                }
-            }
-            // A chain that cannot be read yet is the co-start case: the node
-            // manager launches the coordinator and its validator together. Keep
-            // retrying inside the budget instead of exiting, or the container
-            // crash-loops while its own validator boots.
-            Err(e) => last_note = format!("chain read failed: {e}"),
-        }
+        state.attempt = state.attempt.saturating_add(1);
+        let last_note =
+            match poll_funding_attempt(chain, faucet, account, params, &mut state).await? {
+                FundingStep::Funded(balance) => return Ok(balance),
+                FundingStep::Retry(note) => note,
+            };
 
         if remaining <= backoff {
-            return Err(match last_balance {
-                Some(balance) => FundingError::FaucetExhausted {
-                    balance,
-                    threshold: params.min_balance,
-                    last_note,
-                },
-                None => FundingError::Chain(last_note),
-            });
+            return Err(funding_exhausted_error(
+                state.last_balance,
+                params.min_balance,
+                last_note,
+            ));
         }
-        let message = retry_warning_message(last_balance);
-        match last_balance {
-            None => tracing::warn!(
-                attempt,
-                retry_in_s = backoff.as_secs(),
-                note = %last_note,
-                "{}",
-                message
-            ),
-            Some(balance) => tracing::warn!(
-                attempt,
-                balance,
-                threshold = params.min_balance,
-                retry_in_s = backoff.as_secs(),
-                note = %last_note,
-                "{}",
-                message
-            ),
-        }
+        log_retry_warning(
+            state.attempt,
+            state.last_balance,
+            params.min_balance,
+            backoff,
+            &last_note,
+        );
         sleep(backoff).await;
         remaining = remaining.saturating_sub(backoff);
         backoff = next_backoff(backoff);
+    }
+}
+
+#[derive(Default)]
+struct FundingLoopState {
+    // Last balance actually read. `None` while the chain has never answered,
+    // which is distinct from "read zero".
+    last_balance: Option<u128>,
+    attempt: u32,
+    announced: bool,
+}
+
+enum FundingStep {
+    Funded(u128),
+    Retry(String),
+}
+
+async fn poll_funding_attempt<B, F>(
+    chain: &B,
+    faucet: Option<&F>,
+    account: [u8; 32],
+    params: &FundingParams,
+    state: &mut FundingLoopState,
+) -> Result<FundingStep, FundingError>
+where
+    B: BalanceSource + ?Sized,
+    F: Faucet + ?Sized,
+{
+    // The on-chain balance is authoritative and is re-read every pass: an
+    // earlier mint may have settled, and a validator that was still booting
+    // may have come up.
+    let balance = match chain.free_balance(account).await {
+        Ok(balance) => balance,
+        // A chain that cannot be read yet is the co-start case: the node
+        // manager launches the coordinator and its validator together. Keep
+        // retrying inside the budget instead of exiting, or the container
+        // crash-loops while its own validator boots.
+        Err(e) => return Ok(FundingStep::Retry(format!("chain read failed: {e}"))),
+    };
+    state.last_balance = Some(balance);
+    if balance >= params.min_balance {
+        if state.attempt == 1 {
+            tracing::trace!(balance, "miner account already funded");
+        } else {
+            tracing::info!(
+                balance,
+                attempt = state.attempt,
+                "miner account is now funded"
+            );
+        }
+        return Ok(FundingStep::Funded(balance));
+    }
+    // Short, and nothing to top up from. Retrying cannot change
+    // that, so fail now rather than burn the whole budget.
+    let Some(faucet) = faucet else {
+        return Err(FundingError::Underfunded {
+            balance,
+            threshold: params.min_balance,
+        });
+    };
+    if !state.announced {
+        tracing::warn!(
+            balance,
+            threshold = params.min_balance,
+            top_up = params.top_up,
+            timeout_s = params.timeout.as_secs(),
+            "miner account is underfunded; requesting funds from the faucet"
+        );
+        state.announced = true;
+    }
+    request_faucet_top_up(faucet, account, params.top_up).await
+}
+
+async fn request_faucet_top_up<F: Faucet + ?Sized>(
+    faucet: &F,
+    account: [u8; 32],
+    top_up: u128,
+) -> Result<FundingStep, FundingError> {
+    match faucet.request(account, top_up).await {
+        Ok(()) => Ok(FundingStep::Retry("requested".into())),
+        // Retrying a malformed or banned request cannot help.
+        Err(FaucetError::Permanent(e)) => Err(FundingError::FaucetRejected(e)),
+        Err(e @ (FaucetError::AlreadyFunded(_) | FaucetError::Transient(_))) => {
+            Ok(FundingStep::Retry(e.to_string()))
+        }
+    }
+}
+
+fn funding_exhausted_error(
+    last_balance: Option<u128>,
+    threshold: u128,
+    last_note: String,
+) -> FundingError {
+    match last_balance {
+        Some(balance) => FundingError::FaucetExhausted {
+            balance,
+            threshold,
+            last_note,
+        },
+        None => FundingError::Chain(last_note),
+    }
+}
+
+fn log_retry_warning(
+    attempt: u32,
+    last_balance: Option<u128>,
+    threshold: u128,
+    backoff: Duration,
+    last_note: &str,
+) {
+    let message = retry_warning_message(last_balance);
+    match last_balance {
+        None => tracing::warn!(
+            attempt,
+            retry_in_s = backoff.as_secs(),
+            note = %last_note,
+            "{}",
+            message
+        ),
+        Some(balance) => tracing::warn!(
+            attempt,
+            balance,
+            threshold,
+            retry_in_s = backoff.as_secs(),
+            note = %last_note,
+            "{}",
+            message
+        ),
     }
 }
 

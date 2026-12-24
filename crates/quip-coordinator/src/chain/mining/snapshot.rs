@@ -160,37 +160,65 @@ impl RealChainClient {
     }
 
     /// Read the mining snapshot; see `ChainClient::fetch_mining_snapshot`.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one snapshot read: head, topology, family binding, difficulty, and root"
-    )]
     pub(in crate::chain) async fn read_mining_snapshot(
         &self,
         at: Option<[u8; 32]>,
         topology_hash: Option<[u8; 32]>,
     ) -> Result<Option<MiningSnapshot>, ChainError> {
-        let block_hash = if let Some(h) = at {
-            h
-        } else {
-            let head = self
-                .rpc_call("chain_getBlockHash", Value::Array(vec![]))
-                .await?;
-            let hex = head
-                .as_str()
-                .ok_or_else(|| ChainError::Decode("chain_getBlockHash not a string".into()))?;
-            let bytes = hex_decode(hex).map_err(ChainError::Decode)?;
-            if bytes.len() != 32 {
-                return Err(ChainError::Decode(format!(
-                    "block hash len {}",
-                    bytes.len()
-                )));
-            }
-            let mut h = [0u8; 32];
-            h.copy_from_slice(&bytes);
-            h
-        };
+        let block_hash = self.resolve_snapshot_block(at).await?;
         let at_hex = hex_encode(&block_hash);
+        let Some(head) = self
+            .read_snapshot_head(block_hash, &at_hex, topology_hash)
+            .await?
+        else {
+            return Ok(None);
+        };
 
+        // Decayed difficulty for this block. `None` means the hash is not
+        // registered, which is the same "nothing to mine" as no topology.
+        let Some(difficulty) = self
+            .quantum_pow_call_by_hash::<DifficultyConfig>(
+                "QuantumPowApi_difficulty_for",
+                &head.topology_hash,
+                &at_hex,
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Some((meta, family)) = self
+            .mineable_topology(head.topology_hash, &at_hex, head.api_version)
+            .await?
+        else {
+            return Ok(None);
+        };
+
+        let (snap, spin_spec) = assemble_mining_snapshot(&head, &difficulty, meta, family)?;
+        self.cache_snapshot(&snap, spin_spec);
+        Ok(Some(snap))
+    }
+
+    async fn resolve_snapshot_block(&self, at: Option<[u8; 32]>) -> Result<[u8; 32], ChainError> {
+        if let Some(h) = at {
+            return Ok(h);
+        }
+        let head = self
+            .rpc_call("chain_getBlockHash", Value::Array(vec![]))
+            .await?;
+        let hex = head
+            .as_str()
+            .ok_or_else(|| ChainError::Decode("chain_getBlockHash not a string".into()))?;
+        let bytes = hex_decode(hex).map_err(ChainError::Decode)?;
+        <[u8; 32]>::try_from(bytes.as_slice())
+            .map_err(|_| ChainError::Decode(format!("block hash len {}", bytes.len())))
+    }
+
+    async fn read_snapshot_head(
+        &self,
+        block_hash: [u8; 32],
+        at_hex: &str,
+        topology_hash: Option<[u8; 32]>,
+    ) -> Result<Option<SnapshotHead>, ChainError> {
         // Every read is pinned at `block_hash`, so the six round trips that
         // only depend on it run together. The topology itself is not among
         // them: it is fetched once per hash and cached (see `topology_meta`).
@@ -213,76 +241,39 @@ impl RealChainClient {
         ) = futures::try_join!(
             self.rpc_call(
                 "chain_getHeader",
-                Value::Array(vec![Value::String(at_hex.clone())]),
+                Value::Array(vec![Value::String(at_hex.to_owned())]),
             ),
-            self.snapshot_topology_hash(topology_hash, &at_hex),
-            self.read_storage::<u32>(&last_proof_block_key, &at_hex),
-            self.read_storage::<[u8; 32]>(&stored_root_key, &at_hex),
-            self.read_storage::<u32>(&target_key, &at_hex),
+            self.snapshot_topology_hash(topology_hash, at_hex),
+            self.read_storage::<u32>(&last_proof_block_key, at_hex),
+            self.read_storage::<[u8; 32]>(&stored_root_key, at_hex),
+            self.read_storage::<u32>(&target_key, at_hex),
             self.rpc_call(
                 "state_getRuntimeVersion",
-                Value::Array(vec![Value::String(at_hex.clone())]),
+                Value::Array(vec![Value::String(at_hex.to_owned())]),
             ),
         )?;
         let Some(topology_hash) = topology_hash else {
             return Ok(None);
         };
-        let block_number = parse_block_number(&header)?;
-        let spec_version = parse_spec_version(&runtime_version)?;
-        let api_version = quantum_pow_api_version(&runtime_version)?;
+        Ok(Some(SnapshotHead {
+            block_hash,
+            topology_hash,
+            block_number: parse_block_number(&header)?,
+            spec_version: parse_spec_version(&runtime_version)?,
+            api_version: quantum_pow_api_version(&runtime_version)?,
+            last_proof_block,
+            stored_root,
+            target_override,
+        }))
+    }
 
-        // Decayed difficulty for this block. `None` means the hash is not
-        // registered, which is the same "nothing to mine" as no topology.
-        let difficulty = self
-            .quantum_pow_call_by_hash::<DifficultyConfig>(
-                "QuantumPowApi_difficulty_for",
-                &topology_hash,
-                &at_hex,
-            )
-            .await?;
-        let Some(difficulty) = difficulty else {
-            return Ok(None);
-        };
-        let Some((meta, family)) = self
-            .mineable_topology(topology_hash, &at_hex, api_version)
-            .await?
-        else {
-            return Ok(None);
-        };
-        let bound = family.is_some();
-
-        let snap = MiningSnapshot {
-            head_hash: block_hash,
-            last_proof_block_hash: round_root(
-                block_hash,
-                block_number,
-                u64::from(last_proof_block.unwrap_or(0)),
-                stored_root.unwrap_or([0u8; 32]),
-            ),
-            topology_hash: topology_hash.to_vec(),
-            nodes: meta.nodes,
-            edges: meta.edges,
-            allowed_h_milli: model_values(bound, &meta.allowed_h_values)?,
-            allowed_j_milli: model_values(bound, &meta.allowed_j_values)?,
-            allowed_spin_milli: require_set_values(&meta.allowed_spin_values)
-                .map_err(ChainError::Decode)?,
-            min_solutions: difficulty.min_solutions,
-            max_energy_milli: difficulty.max_energy_milli,
-            min_diversity_milli: difficulty.min_diversity_milli,
-            block_number,
-            spec_version,
-            target_proof_blocks: target_override
-                .map_or(crate::types::snapshot::TARGET_PROOF_BLOCKS, u64::from),
-            family,
-        };
-
+    fn cache_snapshot(&self, snap: &MiningSnapshot, spin_spec: AllowedValueSpec<Vec<i32>>) {
         if let Ok(mut g) = self.last_snapshot.lock() {
             *g = Some(snap.clone());
         }
         if let Ok(mut g) = self.last_spin_spec.lock() {
-            *g = Some(meta.allowed_spin_values);
+            *g = Some(spin_spec);
         }
-        Ok(Some(snap))
     }
 
     /// Read the latest qblock id; see `ChainClient::fetch_latest_qblock_id`.
@@ -386,6 +377,52 @@ impl RealChainClient {
             energy_band_milli: band.map(|b| (b.hard_milli, b.easy_milli)),
         }))
     }
+}
+
+struct SnapshotHead {
+    block_hash: [u8; 32],
+    topology_hash: [u8; 32],
+    block_number: u64,
+    spec_version: u32,
+    api_version: u32,
+    last_proof_block: Option<u32>,
+    stored_root: Option<[u8; 32]>,
+    target_override: Option<u32>,
+}
+
+fn assemble_mining_snapshot(
+    head: &SnapshotHead,
+    difficulty: &DifficultyConfig,
+    meta: TopologyMetaScale,
+    family: Option<crate::types::family::ChallengeFamily>,
+) -> Result<(MiningSnapshot, AllowedValueSpec<Vec<i32>>), ChainError> {
+    let bound = family.is_some();
+    let snap = MiningSnapshot {
+        head_hash: head.block_hash,
+        last_proof_block_hash: round_root(
+            head.block_hash,
+            head.block_number,
+            u64::from(head.last_proof_block.unwrap_or(0)),
+            head.stored_root.unwrap_or([0u8; 32]),
+        ),
+        topology_hash: head.topology_hash.to_vec(),
+        nodes: meta.nodes,
+        edges: meta.edges,
+        allowed_h_milli: model_values(bound, &meta.allowed_h_values)?,
+        allowed_j_milli: model_values(bound, &meta.allowed_j_values)?,
+        allowed_spin_milli: require_set_values(&meta.allowed_spin_values)
+            .map_err(ChainError::Decode)?,
+        min_solutions: difficulty.min_solutions,
+        max_energy_milli: difficulty.max_energy_milli,
+        min_diversity_milli: difficulty.min_diversity_milli,
+        block_number: head.block_number,
+        spec_version: head.spec_version,
+        target_proof_blocks: head
+            .target_override
+            .map_or(crate::types::snapshot::TARGET_PROOF_BLOCKS, u64::from),
+        family,
+    };
+    Ok((snap, meta.allowed_spin_values))
 }
 
 /// The `h` or `J` values of a snapshot. A family draws `h` and `J` through its

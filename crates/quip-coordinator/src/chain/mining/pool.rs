@@ -58,41 +58,48 @@ const METADATA_HASH_ENABLED: u8 = 0x01;
 #[must_use]
 pub fn decode_pending_proof(bytes: &[u8], ctx: &RuntimeTxContext) -> Option<PendingProof> {
     let input = &mut &bytes[..];
-    let declared = Compact::<u32>::decode(input).ok()?.0;
-    if usize::try_from(declared).ok()? != input.len() {
-        return None;
-    }
-    if input.read_byte().ok()? != SIGNED_V4 {
-        return None;
-    }
-    if input.read_byte().ok()? != MULTI_ADDRESS_ID {
-        return None;
-    }
-    let account = <[u8; 32]>::decode(input).ok()?;
-    let signature = HybridTxSignature::decode(input).ok()?;
+    read_length_prefix(input)?;
+    let (account, signature) = read_signer(input)?;
     let extra_start = offset(bytes, input)?;
     let metadata_hash_mode = read_signed_extensions(input)?;
     let call_start = offset(bytes, input)?;
-    if input.read_byte().ok()? != QUANTUM_POW_PALLET_INDEX {
-        return None;
-    }
-    if input.read_byte().ok()? != SUBMIT_PROOF_CALL_INDEX {
-        return None;
-    }
-    let proof = QuantumProof::decode(input).ok()?;
-    if !input.is_empty() {
-        return None;
-    }
+    let proof = read_submit_proof_call(input)?;
     let extra = bytes.get(extra_start..call_start)?;
     let call = bytes.get(call_start..)?;
-    if !signature_holds(&signature, &account, call, extra, metadata_hash_mode, ctx) {
-        return None;
-    }
+    signature_holds(&signature, &account, call, extra, metadata_hash_mode, ctx).then_some(())?;
     Some(PendingProof {
         extrinsic_hash: extrinsic_hash(bytes),
         account,
         proof,
     })
+}
+
+/// Consume the next byte and require it to equal `want`.
+fn expect_byte(input: &mut &[u8], want: u8) -> Option<()> {
+    (input.read_byte().ok()? == want).then_some(())
+}
+
+/// Consume the compact length prefix and require it to match the bytes after it.
+fn read_length_prefix(input: &mut &[u8]) -> Option<()> {
+    let declared = Compact::<u32>::decode(input).ok()?.0;
+    (usize::try_from(declared).ok()? == input.len()).then_some(())
+}
+
+/// Consume the signed v4 envelope header: the signer account and signature.
+fn read_signer(input: &mut &[u8]) -> Option<([u8; 32], HybridTxSignature)> {
+    expect_byte(input, SIGNED_V4)?;
+    expect_byte(input, MULTI_ADDRESS_ID)?;
+    let account = <[u8; 32]>::decode(input).ok()?;
+    let signature = HybridTxSignature::decode(input).ok()?;
+    Some((account, signature))
+}
+
+/// Consume a `QuantumPow.submit_proof` call that ends the extrinsic.
+fn read_submit_proof_call(input: &mut &[u8]) -> Option<QuantumProof> {
+    expect_byte(input, QUANTUM_POW_PALLET_INDEX)?;
+    expect_byte(input, SUBMIT_PROOF_CALL_INDEX)?;
+    let proof = QuantumProof::decode(input).ok()?;
+    input.is_empty().then_some(proof)
 }
 
 /// Position of `rest` inside `bytes`, where `rest` is a suffix of `bytes`.

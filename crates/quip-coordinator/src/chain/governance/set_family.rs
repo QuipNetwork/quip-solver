@@ -15,13 +15,14 @@ use crate::chain::codec::scale_types::{
     REMOVE_MINEABLE_TOPOLOGY_CALL_INDEX, SET_DEFAULT_TOPOLOGY_CALL_INDEX,
     SET_DIFFICULTY_CALL_INDEX, SET_TOPOLOGY_ENERGY_BAND_CALL_INDEX,
 };
+use crate::chain::governance::common::{
+    client_for, quantum_pow_hash_call, register_topology_call, ss58, SeedParams,
+    MIN_SEED_SPEC_VERSION,
+};
+pub use crate::chain::governance::common::{ExistingDefault, FamilyOutcome};
 use crate::chain::governance::foundation::{
     applied, dispatch, foundation_close_call, foundation_propose_call, foundation_threshold,
     foundation_vote_call, open_votes, proposal_hash, root_dispatch_call, RootCall,
-};
-use crate::chain::governance::seed::{
-    client_for, quantum_pow_hash_call, register_topology_call, ss58, SeedParams,
-    MIN_SEED_SPEC_VERSION,
 };
 use crate::chain::sign::submit::Confirmation;
 use crate::chain::ChainError;
@@ -166,15 +167,6 @@ pub fn family_root_calls(
     calls
 }
 
-/// What to do when the chain already has a default topology.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExistingDefault {
-    /// Refuse: `seed-chain`, which only seeds a fresh chain.
-    Refuse,
-    /// Replace it with the new family topology: `set-family`.
-    Replace,
-}
-
 /// The activation worked out against the chain, before anything is signed.
 #[derive(Clone, Debug)]
 pub struct FamilyPlan {
@@ -196,40 +188,6 @@ pub struct FamilyPlan {
     pub proposal_hash: [u8; 32],
     /// `Foundation.propose(threshold, proposal, len)`, the call a member signs.
     pub motion: Vec<u8>,
-}
-
-/// What an activation did.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FamilyOutcome {
-    /// `DefaultTopology` now equals the family topology hash, read back.
-    Applied {
-        /// The family topology hash.
-        topology_hash: [u8; 32],
-        /// Node count in the registered graph.
-        nodes: usize,
-        /// Edge count in the registered graph.
-        edges: usize,
-        /// Block that executed the motion.
-        block: String,
-    },
-    /// The family topology was already the default; nothing was sent.
-    AlreadyDefault {
-        /// The family topology hash.
-        topology_hash: [u8; 32],
-    },
-    /// The motion is open and needs more ayes.
-    Pending {
-        /// The family topology hash the motion will make the default.
-        topology_hash: [u8; 32],
-        /// The proposal hash members vote on.
-        proposal_hash: [u8; 32],
-        /// The proposal index members vote on.
-        index: u32,
-        /// Ayes so far.
-        ayes: u32,
-        /// Ayes the motion needs.
-        threshold: u32,
-    },
 }
 
 /// Refuse a band that is not ordered or a ceiling outside it.

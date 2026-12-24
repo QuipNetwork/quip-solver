@@ -46,8 +46,21 @@ impl RealChainClient {
         proof: &Proof,
     ) -> Result<SubmitReceipt, ChainError> {
         let pair = self.pair()?;
-        let snap = self
-            .last_snapshot
+        let snap = self.cached_snapshot()?;
+        if let Some(stale) = stale_receipt(proof, &snap.topology_hash) {
+            return Ok(stale);
+        }
+        let call = self.encode_proof_call(proof, &snap, &pair)?;
+        let account = signer_account_bytes(&pair);
+
+        let (outcome, extrinsic_hash) = self
+            .submit_signed_call(&call, Confirmation::ProofWin { account })
+            .await?;
+        Ok(proof_outcome_to_receipt(outcome, extrinsic_hash))
+    }
+
+    fn cached_snapshot(&self) -> Result<crate::types::snapshot::MiningSnapshot, ChainError> {
+        self.last_snapshot
             .lock()
             .map_err(|e| ChainError::Unavailable(e.to_string()))?
             .clone()
@@ -55,10 +68,15 @@ impl RealChainClient {
                 ChainError::Unavailable(
                     "submit_proof requires a prior fetch_mining_snapshot".into(),
                 )
-            })?;
-        if let Some(stale) = stale_receipt(proof, &snap.topology_hash) {
-            return Ok(stale);
-        }
+            })
+    }
+
+    fn encode_proof_call(
+        &self,
+        proof: &Proof,
+        snap: &crate::types::snapshot::MiningSnapshot,
+        pair: &quip_transaction_crypto::HybridPair,
+    ) -> Result<Vec<u8>, ChainError> {
         let spin_spec = self
             .last_spin_spec
             .lock()
@@ -80,71 +98,13 @@ impl RealChainClient {
         let ctx = ProofBuildContext {
             topology_hash: topo,
             last_proof_block_hash: snap.last_proof_block_hash,
-            miner_identity: miner_identity_bytes(&pair),
+            miner_identity: miner_identity_bytes(pair),
             salt,
-            witness: witness_format(&snap, spin_spec),
+            witness: witness_format(snap, spin_spec),
         };
         let quantum = build_quantum_proof(proof, &ctx)
             .map_err(|e| ChainError::Submit(format!("encode proof: {e}")))?;
-        let call = encode_submit_proof_call(&quantum);
-        let account = signer_account_bytes(&pair);
-
-        let (outcome, extrinsic_hash) = self
-            .submit_signed_call(&call, Confirmation::ProofWin { account })
-            .await?;
-        match outcome {
-            SignedCallOutcome::Success { block, number } => {
-                tracing::info!(block = %block, number, "proof included and dispatched successfully");
-                let block_hash = hex_decode(&block)
-                    .ok()
-                    .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
-                Ok(SubmitReceipt {
-                    action: SubmitAction::Success,
-                    extrinsic_hash: Some(extrinsic_hash),
-                    block_hash,
-                    block_number: Some(number),
-                })
-            }
-            SignedCallOutcome::DispatchFailed {
-                error,
-                lost_race: true,
-            } => {
-                tracing::info!(reason = %error, "proof included but another miner took the qblock");
-                Ok(SubmitReceipt {
-                    action: SubmitAction::StopRoundStale,
-                    extrinsic_hash: Some(extrinsic_hash),
-                    block_hash: None,
-                    block_number: None,
-                })
-            }
-            SignedCallOutcome::DispatchFailed { error, .. } => {
-                tracing::warn!(error = %error, "proof included but ExtrinsicFailed");
-                Ok(SubmitReceipt {
-                    action: classify_receipt(Some(&error)),
-                    extrinsic_hash: Some(extrinsic_hash),
-                    block_hash: None,
-                    block_number: None,
-                })
-            }
-            SignedCallOutcome::Invalid { message } => {
-                tracing::warn!(%message, "proof rejected as invalid before inclusion");
-                Ok(SubmitReceipt {
-                    action: classify_receipt(Some(&message)),
-                    extrinsic_hash: Some(extrinsic_hash),
-                    block_hash: None,
-                    block_number: None,
-                })
-            }
-            SignedCallOutcome::Dropped { message } => {
-                tracing::warn!(%message, "proof dropped by node before inclusion");
-                Ok(SubmitReceipt {
-                    action: SubmitAction::Retry,
-                    extrinsic_hash: Some(extrinsic_hash),
-                    block_hash: None,
-                    block_number: None,
-                })
-            }
-        }
+        Ok(encode_submit_proof_call(&quantum))
     }
 
     /// Answer a mempool order; see `ChainClient::submit_solution`.
@@ -198,6 +158,62 @@ impl RealChainClient {
             block_hash: None,
             block_number: None,
         })
+    }
+}
+
+fn proof_outcome_to_receipt(outcome: SignedCallOutcome, extrinsic_hash: [u8; 32]) -> SubmitReceipt {
+    match outcome {
+        SignedCallOutcome::Success { block, number } => {
+            tracing::info!(block = %block, number, "proof included and dispatched successfully");
+            let block_hash = hex_decode(&block)
+                .ok()
+                .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
+            SubmitReceipt {
+                action: SubmitAction::Success,
+                extrinsic_hash: Some(extrinsic_hash),
+                block_hash,
+                block_number: Some(number),
+            }
+        }
+        SignedCallOutcome::DispatchFailed {
+            error,
+            lost_race: true,
+        } => {
+            tracing::info!(reason = %error, "proof included but another miner took the qblock");
+            SubmitReceipt {
+                action: SubmitAction::StopRoundStale,
+                extrinsic_hash: Some(extrinsic_hash),
+                block_hash: None,
+                block_number: None,
+            }
+        }
+        SignedCallOutcome::DispatchFailed { error, .. } => {
+            tracing::warn!(error = %error, "proof included but ExtrinsicFailed");
+            SubmitReceipt {
+                action: classify_receipt(Some(&error)),
+                extrinsic_hash: Some(extrinsic_hash),
+                block_hash: None,
+                block_number: None,
+            }
+        }
+        SignedCallOutcome::Invalid { message } => {
+            tracing::warn!(%message, "proof rejected as invalid before inclusion");
+            SubmitReceipt {
+                action: classify_receipt(Some(&message)),
+                extrinsic_hash: Some(extrinsic_hash),
+                block_hash: None,
+                block_number: None,
+            }
+        }
+        SignedCallOutcome::Dropped { message } => {
+            tracing::warn!(%message, "proof dropped by node before inclusion");
+            SubmitReceipt {
+                action: SubmitAction::Retry,
+                extrinsic_hash: Some(extrinsic_hash),
+                block_hash: None,
+                block_number: None,
+            }
+        }
     }
 }
 

@@ -112,20 +112,8 @@ fn decode_plain(v: &Value) -> Result<[u8; 32], String> {
 
 /// The seed of an encrypted keystore, version 2.
 fn decode_encrypted(v: &Value, passphrase: Option<&str>) -> Result<[u8; 32], String> {
-    let kdf_name = text_field(v, "/kdf/name")?;
-    if kdf_name != KDF_NAME {
-        return Err(format!("unsupported keystore format: kdf {kdf_name}"));
-    }
-    let cipher_name = text_field(v, "/cipher/name")?;
-    if cipher_name != CIPHER_NAME {
-        return Err(format!("unsupported keystore format: cipher {cipher_name}"));
-    }
-    let cost = KdfCost {
-        m_kib: u32_field(v, "/kdf/m_kib")?,
-        t: u32_field(v, "/kdf/t")?,
-        p: u32_field(v, "/kdf/p")?,
-    };
-    check_cost(&cost)?;
+    check_algorithms(v)?;
+    let cost = read_cost(v)?;
     let Some(passphrase) = passphrase.filter(|p| !p.is_empty()) else {
         return Err(NO_PASSPHRASE.to_string());
     };
@@ -138,8 +126,41 @@ fn decode_encrypted(v: &Value, passphrase: Option<&str>) -> Result<[u8; 32], Str
     let ciphertext = hex_field(v, "/ciphertext_hex")?;
 
     let cipher = cipher_for(passphrase, &salt, &cost)?;
+    decrypt_seed(&cipher, &nonce, &ciphertext)
+}
+
+/// Refuse a KDF or cipher other than the ones this decoder implements.
+fn check_algorithms(v: &Value) -> Result<(), String> {
+    let kdf_name = text_field(v, "/kdf/name")?;
+    if kdf_name != KDF_NAME {
+        return Err(format!("unsupported keystore format: kdf {kdf_name}"));
+    }
+    let cipher_name = text_field(v, "/cipher/name")?;
+    if cipher_name != CIPHER_NAME {
+        return Err(format!("unsupported keystore format: cipher {cipher_name}"));
+    }
+    Ok(())
+}
+
+/// The Argon2id costs a file records, refused when above [`MAX_COST`].
+fn read_cost(v: &Value) -> Result<KdfCost, String> {
+    let cost = KdfCost {
+        m_kib: u32_field(v, "/kdf/m_kib")?,
+        t: u32_field(v, "/kdf/t")?,
+        p: u32_field(v, "/kdf/p")?,
+    };
+    check_cost(&cost)?;
+    Ok(cost)
+}
+
+/// Open the sealed seed, wiping the plaintext buffer before returning.
+fn decrypt_seed(
+    cipher: &XChaCha20Poly1305,
+    nonce: &[u8; NONCE_LEN],
+    ciphertext: &[u8],
+) -> Result<[u8; 32], String> {
     let mut plaintext = cipher
-        .decrypt(&XNonce::from(nonce), ciphertext.as_slice())
+        .decrypt(&XNonce::from(*nonce), ciphertext)
         .map_err(|_| BAD_TAG.to_string())?;
     let seed = <[u8; 32]>::try_from(plaintext.as_slice())
         .map_err(|_| "the decrypted keystore master_seed must be 32 bytes".to_string());

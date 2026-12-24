@@ -161,74 +161,110 @@ where
     S: FnMut(Duration) -> Fut + Send,
     Fut: std::future::Future<Output = ()> + Send,
 {
+    let mut tracker = SyncTracker::new();
+    loop {
+        let outcome = match chain.sync_status().await {
+            Ok(status) => tracker.on_status(&status),
+            Err(e) => tracker.on_error(&e),
+        };
+        if let Some(outcome) = outcome {
+            return outcome;
+        }
+        sleep(POLL_INTERVAL).await;
+        tracker.advance(POLL_INTERVAL);
+    }
+}
+
+struct SyncTracker {
     // Elapsed time is accumulated from the sleeps this loop asks for rather
     // than read off the clock, so the schedule is exactly what the caller's
     // sleep implements — real time in production, nothing at all under test.
-    let mut waited = Duration::ZERO;
-    let mut unreachable_for = Duration::ZERO;
+    waited: Duration,
+    unreachable_for: Duration,
     // Seeded at the interval so the first pass reports immediately.
-    let mut since_report = REPORT_INTERVAL;
-    let mut saw_syncing = false;
-    let mut clear_polls: u32 = 0;
+    since_report: Duration,
+    saw_syncing: bool,
+    clear_polls: u32,
+}
 
-    loop {
-        match chain.sync_status().await {
-            Ok(status) => {
-                unreachable_for = Duration::ZERO;
-                if status.is_syncing {
-                    saw_syncing = true;
-                    clear_polls = 0;
-                    if since_report >= REPORT_INTERVAL {
-                        tracing::warn!(
-                            peers = status.peers,
-                            waited_s = waited.as_secs(),
-                            "validator is syncing {}; waiting before funding and mining",
-                            status.progress()
-                        );
-                        since_report = Duration::ZERO;
-                    }
-                } else {
-                    clear_polls = clear_polls.saturating_add(1);
-                    if !saw_syncing || clear_polls >= SYNCED_CONFIRMATIONS {
-                        if saw_syncing {
-                            tracing::info!(
-                                waited_s = waited.as_secs(),
-                                "validator finished syncing {}; funding and mining now",
-                                status.progress()
-                            );
-                        }
-                        // A node with no peers that expects some is not caught
-                        // up, whatever it reports — it has nothing to catch up
-                        // to, so its head is whatever it last imported.
-                        if status.peers == 0 && status.should_have_peers {
-                            tracing::warn!(
-                                "validator reports no peers {}; it cannot follow the chain \
-                                 until it finds some",
-                                status.progress()
-                            );
-                        }
-                        return SyncOutcome::Synced;
-                    }
-                }
-            }
-            Err(e) => {
-                unreachable_for = unreachable_for.saturating_add(POLL_INTERVAL);
-                if unreachable_for > UNREACHABLE_GRACE {
-                    tracing::warn!(
-                        error = %e,
-                        "cannot read validator sync state; starting anyway and will retry"
-                    );
-                    return SyncOutcome::Unknown(e.to_string());
-                }
-                if since_report >= REPORT_INTERVAL {
-                    tracing::warn!(error = %e, "cannot read validator sync state; retrying");
-                    since_report = Duration::ZERO;
-                }
-            }
+impl SyncTracker {
+    fn new() -> Self {
+        Self {
+            waited: Duration::ZERO,
+            unreachable_for: Duration::ZERO,
+            since_report: REPORT_INTERVAL,
+            saw_syncing: false,
+            clear_polls: 0,
         }
-        sleep(POLL_INTERVAL).await;
-        waited = waited.saturating_add(POLL_INTERVAL);
-        since_report = since_report.saturating_add(POLL_INTERVAL);
+    }
+
+    fn on_status(&mut self, status: &SyncStatus) -> Option<SyncOutcome> {
+        self.unreachable_for = Duration::ZERO;
+        if status.is_syncing {
+            self.record_syncing(status);
+            return None;
+        }
+        self.clear_polls = self.clear_polls.saturating_add(1);
+        if self.saw_syncing && self.clear_polls < SYNCED_CONFIRMATIONS {
+            return None;
+        }
+        self.log_synced(status);
+        Some(SyncOutcome::Synced)
+    }
+
+    fn record_syncing(&mut self, status: &SyncStatus) {
+        self.saw_syncing = true;
+        self.clear_polls = 0;
+        if self.since_report >= REPORT_INTERVAL {
+            tracing::warn!(
+                peers = status.peers,
+                waited_s = self.waited.as_secs(),
+                "validator is syncing {}; waiting before funding and mining",
+                status.progress()
+            );
+            self.since_report = Duration::ZERO;
+        }
+    }
+
+    fn log_synced(&self, status: &SyncStatus) {
+        if self.saw_syncing {
+            tracing::info!(
+                waited_s = self.waited.as_secs(),
+                "validator finished syncing {}; funding and mining now",
+                status.progress()
+            );
+        }
+        // A node with no peers that expects some is not caught
+        // up, whatever it reports — it has nothing to catch up
+        // to, so its head is whatever it last imported.
+        if status.peers == 0 && status.should_have_peers {
+            tracing::warn!(
+                "validator reports no peers {}; it cannot follow the chain \
+                 until it finds some",
+                status.progress()
+            );
+        }
+    }
+
+    fn on_error(&mut self, error: &ChainError) -> Option<SyncOutcome> {
+        self.unreachable_for = self.unreachable_for.saturating_add(POLL_INTERVAL);
+        if self.unreachable_for > UNREACHABLE_GRACE {
+            tracing::warn!(
+                error = %error,
+                "cannot read validator sync state; starting anyway and will retry"
+            );
+            return Some(SyncOutcome::Unknown(error.to_string()));
+        }
+        if self.since_report >= REPORT_INTERVAL {
+            tracing::warn!(error = %error, "cannot read validator sync state; retrying");
+            self.since_report = Duration::ZERO;
+        }
+        None
+    }
+
+    fn advance(&mut self, interval: Duration) {
+        self.waited = self.waited.saturating_add(interval);
+        self.since_report = self.since_report.saturating_add(interval);
     }
 }
 

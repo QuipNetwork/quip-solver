@@ -83,10 +83,7 @@ impl RealChainClient {
     pub(in crate::chain) async fn register_solver(
         &self,
     ) -> Result<RegistrationOutcome, ChainError> {
-        *self
-            .registered_solver
-            .lock()
-            .map_err(|e| ChainError::Unavailable(e.to_string()))? = None;
+        self.clear_registered_solver()?;
         let account = signer_account_bytes(&self.pair()?);
         let want = SolverType::from(self.participate_kind);
         let head = self
@@ -95,36 +92,12 @@ impl RealChainClient {
         let at = head
             .as_str()
             .ok_or_else(|| ChainError::Decode("chain_getBlockHash not a string".into()))?;
-        match self.registered_solver_type(account, at).await? {
-            Some(registered) if registered == want => {
+        if let Some(registered) = self.registered_solver_type(account, at).await? {
+            if registered == want {
                 return Ok(RegistrationOutcome::AlreadyRegistered);
             }
-            Some(registered) => {
-                tracing::info!(
-                    registered = ?registered,
-                    configured = ?want,
-                    "mempool solver type changed; deregistering before re-registering"
-                );
-                *self
-                    .registered_solver
-                    .lock()
-                    .map_err(|e| ChainError::Unavailable(e.to_string()))? = None;
-                let (outcome, _) = self
-                    .submit_signed_call(
-                        &encode_deregister_solver_call(),
-                        Confirmation::SolverDeregistered { account },
-                    )
-                    .await?;
-                match outcome {
-                    SignedCallOutcome::Success { .. } => {}
-                    SignedCallOutcome::DispatchFailed { error, .. }
-                    | SignedCallOutcome::Invalid { message: error }
-                    | SignedCallOutcome::Dropped { message: error } => {
-                        return Err(ChainError::Submit(format!("deregister_solver: {error}")));
-                    }
-                }
-            }
-            None => {}
+            self.deregister_mismatched_solver(account, registered, want)
+                .await?;
         }
         let (outcome, _) = self
             .submit_signed_call(
@@ -132,13 +105,53 @@ impl RealChainClient {
                 Confirmation::SolverRegistered { account },
             )
             .await?;
+        registration_outcome(outcome)
+    }
+
+    fn clear_registered_solver(&self) -> Result<(), ChainError> {
+        *self
+            .registered_solver
+            .lock()
+            .map_err(|e| ChainError::Unavailable(e.to_string()))? = None;
+        Ok(())
+    }
+
+    async fn deregister_mismatched_solver(
+        &self,
+        account: [u8; 32],
+        registered: SolverType,
+        want: SolverType,
+    ) -> Result<(), ChainError> {
+        tracing::info!(
+            registered = ?registered,
+            configured = ?want,
+            "mempool solver type changed; deregistering before re-registering"
+        );
+        self.clear_registered_solver()?;
+        let (outcome, _) = self
+            .submit_signed_call(
+                &encode_deregister_solver_call(),
+                Confirmation::SolverDeregistered { account },
+            )
+            .await?;
         match outcome {
-            SignedCallOutcome::Success { .. } => Ok(RegistrationOutcome::Registered),
+            SignedCallOutcome::Success { .. } => Ok(()),
             SignedCallOutcome::DispatchFailed { error, .. }
-            | SignedCallOutcome::Invalid { message: error } => {
-                classify_registration(Some(&error)).ok_or(ChainError::Submit(error))
+            | SignedCallOutcome::Invalid { message: error }
+            | SignedCallOutcome::Dropped { message: error } => {
+                Err(ChainError::Submit(format!("deregister_solver: {error}")))
             }
-            SignedCallOutcome::Dropped { message } => Err(ChainError::Submit(message)),
         }
+    }
+}
+
+fn registration_outcome(outcome: SignedCallOutcome) -> Result<RegistrationOutcome, ChainError> {
+    match outcome {
+        SignedCallOutcome::Success { .. } => Ok(RegistrationOutcome::Registered),
+        SignedCallOutcome::DispatchFailed { error, .. }
+        | SignedCallOutcome::Invalid { message: error } => {
+            classify_registration(Some(&error)).ok_or(ChainError::Submit(error))
+        }
+        SignedCallOutcome::Dropped { message } => Err(ChainError::Submit(message)),
     }
 }
