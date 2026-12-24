@@ -6,6 +6,10 @@ include:
     ref: v1.2.0
     file: templates/dependency-gate.yml
 
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+
 stages:
   - toolchain
   - test
@@ -39,6 +43,7 @@ build-toolchain-image:
   stage: toolchain
   needs: []
   tags: [docker, amd64]
+  timeout: 30m
   image:
     name: ghcr.io/osscontainertools/kaniko:v1.29.1-debug@sha256:ebc38a988e5aa1aaea99240e931aeeeff9d8e6bb5a0bd0e00eaf79973bf0a773
     entrypoint: [""]
@@ -102,6 +107,8 @@ rust:
   extends: .toolchain
   stage: test
   tags: [linux, amd64]
+  interruptible: true
+  timeout: 30m
   script:
     - cargo fmt --all --check
     - cargo clippy --locked --workspace --exclude quip-coordinator --all-targets -- -D warnings
@@ -120,8 +127,12 @@ coordinator:
   extends: .toolchain
   stage: test
   tags: [linux, amd64]
+  interruptible: true
+  timeout: 45m
   script:
     - cargo clippy --locked -p quip-coordinator --all-targets -- -D warnings
+    - cargo build --locked -p quip-mock-miner
+    - export QUIP_MOCK_MINER_BIN="$CI_PROJECT_DIR/target/debug/quip-mock-miner"
     - cargo test --locked -p quip-coordinator
   rules:
     - if: $CI_COMMIT_TAG
@@ -142,6 +153,8 @@ verify-fetch-miners:
   stage: test
   image: $TOOLCHAIN_IMAGE
   tags: [linux, amd64]
+  interruptible: true
+  timeout: 10m
   script:
     - shellcheck crates/quip-coordinator/tools/fetch-miners.sh
     - |
@@ -385,6 +398,7 @@ image-quip-solver-manifest:
     name: mplatform/manifest-tool:alpine
     entrypoint: [""]
   tags: [docker, amd64]
+  timeout: 15m
   needs: [{job: dependency-gate, optional: true}, image-quip-solver-amd64, image-quip-solver-arm64]
   rules:
     - *release-tag-rule
@@ -451,6 +465,7 @@ image-quip-solver-cuda:
 build-coordinator-darwin-arm64:
   stage: build
   tags: [macos, arm64]
+  timeout: 60m
   rules:
     - if: $CI_COMMIT_TAG
   variables:
@@ -520,6 +535,7 @@ bundle-darwin-arm64:
   stage: build
   image: $TOOLCHAIN_IMAGE
   tags: [linux, amd64]
+  timeout: 20m
   rules:
     - *release-tag-rule
     - if: $CI_COMMIT_TAG
@@ -563,6 +579,7 @@ release-binaries:
   stage: release
   image: registry.gitlab.com/gitlab-org/release-cli:latest
   tags: [linux, amd64]
+  timeout: 15m
   rules:
     # Canonical tags only. quip-node-manager's native (macOS) updater offers
     # the newest Release that carries the darwin bundle, filtering on channel

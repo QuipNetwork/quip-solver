@@ -75,6 +75,15 @@ impl ExecSampler {
     /// Build from the raw `--solver-cmd` template. Fails if the template is not
     /// a valid command, or (in file mode) lacks the `{model}` placeholder.
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// use quip_solver_exec::ExecSampler;
+    ///
+    /// let _sampler = ExecSampler::new("solver --model {model}", 5_000, false)?;
+    /// # Ok::<(), String>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// Returns an error string when `solver_cmd` is empty/unparseable, or when
@@ -273,13 +282,28 @@ mod tests {
 
     #[test]
     fn new_rejects_empty_and_missing_placeholder() {
-        assert!(ExecSampler::new("", 1000, false).is_err());
+        let Err(empty_err) = ExecSampler::new("", 1000, false) else {
+            panic!("expected empty command to fail");
+        };
+        assert!(empty_err.contains("empty"), "got: {empty_err}");
         // File mode needs {model}.
-        assert!(ExecSampler::new("solver --in", 1000, false).is_err());
+        let Err(missing_err) = ExecSampler::new("solver --in", 1000, false) else {
+            panic!("expected missing {{model}} placeholder to fail");
+        };
+        assert!(missing_err.contains("{model}"), "got: {missing_err}");
         // ...but stdin mode does not.
-        assert!(ExecSampler::new("solver --in", 1000, true).is_ok());
+        let stdin_sampler =
+            ExecSampler::new("solver --in", 1000, true).expect("stdin mode without {model}");
+        assert!(stdin_sampler.use_stdin);
+        assert_eq!(stdin_sampler.argv_template, vec!["solver", "--in"]);
         // File mode with the placeholder is fine.
-        assert!(ExecSampler::new("solver --model {model}", 1000, false).is_ok());
+        let file_sampler = ExecSampler::new("solver --model {model}", 1000, false)
+            .expect("file mode with {model}");
+        assert!(!file_sampler.use_stdin);
+        assert_eq!(
+            file_sampler.argv_template,
+            vec!["solver", "--model", "{model}"]
+        );
     }
 
     #[test]

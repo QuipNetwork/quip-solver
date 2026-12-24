@@ -3437,7 +3437,6 @@ version = "0.3.0"
 dependencies = [
  "clap",
  "hyper-util",
- "prost",
  "quip-proto",
  "quip-protocol",
  "tokio",

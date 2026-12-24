@@ -200,8 +200,8 @@ struct SessionTopo {
     pos: std::collections::HashMap<u32, usize>,
 }
 
-impl SessionTopo {
-    fn from_proto(t: &Topology) -> Self {
+impl From<&Topology> for SessionTopo {
+    fn from(t: &Topology) -> Self {
         let mut pos = std::collections::HashMap::with_capacity(t.nodes.len());
         for (i, &node) in t.nodes.iter().enumerate() {
             let _ = pos.insert(node, i);
@@ -267,7 +267,7 @@ fn reject_and_replace(job_id: Vec<u8>, reason: RejectReason) -> Vec<MinerMsg> {
 /// Validate a job and produce the reply(s): a `Reject` on bad input, otherwise a
 /// `Result` (all-+1 spins) followed by a `JobRequest` for one more credit.
 fn handle_job(job: Job, topo: Option<&SessionTopo>) -> Vec<MinerMsg> {
-    let job_id = job.job_id.clone();
+    let job_id = job.job_id;
 
     // UNSUPPORTED_KIND: only ISING_SAMPLE is implemented by this reference miner.
     if job.kind != JobKind::IsingSample as i32 {
@@ -613,7 +613,7 @@ async fn dispatch_coord_msg(
         Some(coord_msg::Msg::Welcome(w)) => Ok(on_welcome(&w, tx, state).await),
         Some(coord_msg::Msg::Configure(c)) => on_configure(&c, tx, state).await,
         Some(coord_msg::Msg::Topology(t)) => {
-            state.session_topo = Some(SessionTopo::from_proto(&t));
+            state.session_topo = Some(SessionTopo::from(&t));
             state.raw_topo = Some(t);
             Ok(LoopAction::Continue)
         }
