@@ -182,6 +182,17 @@ fn validate_edges(nodes: &[u32], edges: &[(u32, u32)]) -> Result<(), TopologySpe
 ///
 /// Returns [`TopologySpecError`] when the JSON is invalid, required fields are
 /// empty, or an edge references an unknown node id.
+///
+/// # Examples
+///
+/// ```
+/// use quip_coordinator::types::topology_spec::parse_topology_spec;
+///
+/// let text = r#"{"nodes":[0,1],"edges":[[0,1]],"allowed_h_milli":[0],"allowed_j_milli":[-1000]}"#;
+/// let spec = parse_topology_spec(text)?;
+/// assert_eq!(spec.topology.nodes, vec![0, 1]);
+/// # Ok::<(), quip_coordinator::types::topology_spec::TopologySpecError>(())
+/// ```
 pub fn parse_topology_spec(text: &str) -> Result<TopologySpec, TopologySpecError> {
     let raw: TopologySpecJson =
         serde_json::from_str(text).map_err(|error| TopologySpecError::Json(error.to_string()))?;

@@ -7,6 +7,7 @@ use crate::chain::codec::scale_types::{
 };
 use crate::chain::{ChainClient, DescriptorOutcome, NodeDescriptorV2Input};
 use crate::config::DescriptorParams;
+use crate::types::hex::hex_encode_raw;
 use sp_core::crypto::{AccountId32, Ss58Codec};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,12 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// `0x` prefix. Fits `MaxNodeIdBytes`.
 #[must_use]
 pub fn node_id_from_account(account: &[u8; 32]) -> String {
-    let mut s = String::with_capacity(64);
-    for b in account {
-        use std::fmt::Write as _;
-        let _ = write!(s, "{b:02x}");
-    }
-    s
+    hex_encode_raw(account)
 }
 
 /// Build a V2 descriptor, defaulting a missing or blank name to the SS58 address.

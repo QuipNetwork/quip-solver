@@ -103,7 +103,7 @@ async fn eligible_miners(state: &Arc<Mutex<CoordinatorState>>, open: &[u64]) -> 
     if st.router.ready_miner_count() == 0 {
         return None;
     }
-    let _ = admit_waiting(&mut st, now_unix_ms());
+    let _ = admit_waiting(&mut st, crate::types::now_unix_ms());
     Some(open_slots(&st))
 }
 
@@ -336,14 +336,6 @@ fn store_waiting(state: &mut CoordinatorState, id: u64, order: JobOrder) {
         return;
     }
     let _ = state.mempool_waiting.insert(id, order);
-}
-
-/// The current time in Unix milliseconds, the clock the chain client uses to
-/// project an order's `deadline_ms`.
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Record `id` when the pass decides it. Returns whether the order took a slot.

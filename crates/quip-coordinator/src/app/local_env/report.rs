@@ -1,7 +1,7 @@
 //! Per-job scoring rows, aggregate stats, and stdout/JSONL report output.
 
+use crate::types::hex::hex_encode_raw;
 use serde_json::json;
-use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
 
@@ -110,7 +110,7 @@ pub fn print_table(rows: &[JobRow], agg: &Aggregate) {
         "#", "job_id", "n_sol", "best_energy", "diversity", "pass", "wall_ms", "salts", "winners"
     );
     for (i, r) in rows.iter().enumerate() {
-        let job_id_hex = hex(&r.job_id);
+        let job_id_hex = hex_encode_raw(&r.job_id);
         let status = if r.rejected {
             "REJECT"
         } else if r.passed {
@@ -172,17 +172,9 @@ fn truncate_hex(s: &str) -> String {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len().saturating_mul(2));
-    for b in bytes {
-        let _ = write!(s, "{b:02x}");
-    }
-    s
-}
-
 fn row_to_json(r: &JobRow) -> serde_json::Value {
     json!({
-        "job_id": hex(&r.job_id),
+        "job_id": hex_encode_raw(&r.job_id),
         "is_pow": r.is_pow,
         "n_solutions": r.n_solutions,
         "best_energy_milli": r.best_energy_milli,

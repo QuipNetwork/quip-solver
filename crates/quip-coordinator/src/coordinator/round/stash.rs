@@ -10,9 +10,8 @@
 use crate::coordinator::round::decay::{DecayAlgorithm, DecayModel};
 use crate::coordinator::scoring::validate::{check_proof_gates, ProofGates, QualityGates};
 use crate::observe::attempt::{CandidateSummary, StashSummary};
+use crate::types::hex::hex_encode_raw;
 use crate::types::proof::SpinRow;
-
-use std::fmt::Write as _;
 
 /// How far ahead of the last proof the stash projects: 256 epochs of 100
 /// blocks. A candidate that does not clear inside this window is not held.
@@ -266,7 +265,7 @@ impl WinStash {
                 .candidates
                 .iter()
                 .map(|c| CandidateSummary {
-                    job_id: hex(&c.job_id),
+                    job_id: hex_encode_raw(&c.job_id),
                     best_energy_milli: c.best_energy_milli,
                     diversity_milli: c.diversity_milli,
                     n_valid: c.n_valid,
@@ -276,14 +275,6 @@ impl WinStash {
                 .collect(),
         }
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(s, "{b:02x}");
-    }
-    s
 }
 
 #[cfg(test)]

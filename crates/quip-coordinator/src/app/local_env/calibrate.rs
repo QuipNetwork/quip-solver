@@ -17,7 +17,7 @@ use crate::types::topology::Topology;
 use quip_proto::v1::{Calibrate, CalibrateDone, CalibrateOutcome, Capabilities, Configure};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::{mpsc, Mutex};
 
 /// The id the calibration run gives its one miner.
@@ -135,12 +135,6 @@ impl CalibrateService {
     }
 }
 
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
 #[tonic::async_trait]
 impl SessionEvents for CalibrateService {
     async fn joined(&self, _miner_id: &str, _caps: &Capabilities) {
@@ -180,11 +174,12 @@ impl SessionEvents for CalibrateService {
             self.emit(Event::Unsupported);
             return None;
         }
-        let due =
-            self.plan
-                .lock()
-                .await
-                .due_for(miner_id, &caps.features, topology_hash, now_unix_ms());
+        let due = self.plan.lock().await.due_for(
+            miner_id,
+            &caps.features,
+            topology_hash,
+            crate::types::now_unix_ms(),
+        );
         if due.is_none() {
             self.abort.store(true, Ordering::SeqCst);
             self.emit(Event::NotDue);
@@ -231,20 +226,6 @@ fn result_of(done: &CalibrateDone) -> CalibrateReport {
     }
 }
 
-fn topology_of(snapshot: &crate::types::snapshot::MiningSnapshot) -> Topology {
-    let mut topology = Topology::from_nodes_edges(
-        snapshot.nodes.clone(),
-        snapshot.edges.clone(),
-        &snapshot.allowed_h_milli,
-        &snapshot.allowed_j_milli,
-        &snapshot.allowed_spin_milli,
-    );
-    // A family topology hash also covers the descriptor, so the value sets
-    // alone cannot rebuild the chain's hash.
-    topology.hash.clone_from(&snapshot.topology_hash);
-    topology
-}
-
 /// Check the request and read the chain: the plan to send and the topology to
 /// send it on.
 async fn prepare(
@@ -287,7 +268,7 @@ async fn prepare(
                 CalibrateError::Usage(format!("cannot calibrate: {skip}"))
             }
         })?;
-    Ok((plan, topology_of(&snapshot)))
+    Ok((plan, snapshot.to_topology()))
 }
 
 /// Calibrate one miner on the newest winners of `chain`'s mining topology.

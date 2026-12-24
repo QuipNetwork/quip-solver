@@ -15,7 +15,6 @@ use crate::coordinator::{ResultSink, WorkSource};
 use crate::miner::MinerBroadcast as _;
 use crate::types::proof::{Proof, SubmitAction, SubmitReceipt};
 use crate::types::snapshot::MiningSnapshot;
-use crate::types::topology::Topology;
 use quip_proto::v1::{coord_msg, SetTarget};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -325,17 +324,7 @@ impl FeederLoopState {
         cancelled_jobs: usize,
         miners_told: usize,
     ) {
-        let mut topo = Topology::from_nodes_edges(
-            snap.nodes.clone(),
-            snap.edges.clone(),
-            &snap.allowed_h_milli,
-            &snap.allowed_j_milli,
-            &snap.allowed_spin_milli,
-        );
-        // The miners look the topology up by the hash a lease names,
-        // which is the chain's. A family topology hash also covers the
-        // descriptor, so the value sets alone cannot rebuild it.
-        topo.hash.clone_from(&snap.topology_hash);
+        let topo = snap.to_topology();
         let qblock_id = fetch_qblock_id(ctx.env.as_ref()).await;
         let (model, last_proof_block) = fetch_decay_model(ctx.env.as_ref(), snap).await;
         let topo_proto = topo.to_proto();

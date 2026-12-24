@@ -6,14 +6,13 @@
 //! partial lines. The REST dashboard ([`crate::dashboard`]) serves these files
 //! statically — the coordinator does no query work.
 
+use crate::types::hex::hex_encode_raw;
 use crate::types::proof::Validated;
 use quip_proto::v1::Job;
 use serde::Serialize;
-use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One recorded mining attempt: a model that was sent to a miner and solved.
 #[derive(Debug, Clone, Serialize)]
@@ -107,16 +106,15 @@ impl AttemptRecord {
         submitted: bool,
         ctx: &AttemptContext,
     ) -> Self {
-        let (is_pow, order_id) = job
-            .provenance
-            .as_ref()
-            .map_or((false, String::new()), |p| (p.is_pow, hex(&p.order_id)));
+        let (is_pow, order_id) = job.provenance.as_ref().map_or((false, String::new()), |p| {
+            (p.is_pow, hex_encode_raw(&p.order_id))
+        });
         Self {
-            ts_ms: now_ms(),
+            ts_ms: crate::types::now_unix_ms(),
             qblock_id,
             generation: job.generation,
             miner_id: miner_id.to_string(),
-            job_id: hex(job_id),
+            job_id: hex_encode_raw(job_id),
             is_pow,
             order_id,
             best_energy_milli: v.best_energy_milli,
@@ -164,7 +162,7 @@ pub fn summary_body(
 ) -> String {
     let s = QblockSummary {
         qblock_id,
-        updated_ts_ms: now_ms(),
+        updated_ts_ms: crate::types::now_unix_ms(),
         current_best_milli,
         results_validated,
         stash,
@@ -238,26 +236,6 @@ pub struct CandidateSummary {
     pub viability_block: Option<u64>,
     /// Whether already submitted.
     pub submitted: bool,
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "unix millis fit u64 for the foreseeable future"
-        )]
-        {
-            d.as_millis() as u64
-        }
-    })
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(s, "{b:02x}");
-    }
-    s
 }
 
 /// Append one record as a JSON line to `<data_dir>/<qblock_id>/attempts.jsonl`,

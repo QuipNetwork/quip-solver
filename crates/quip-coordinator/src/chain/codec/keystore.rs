@@ -19,7 +19,7 @@ use chacha20poly1305::aead::Aead as _;
 use chacha20poly1305::{KeyInit as _, XChaCha20Poly1305, XNonce};
 use serde_json::Value;
 
-use crate::types::hex::hex_decode;
+use crate::types::hex::{hex_decode, hex_encode_raw};
 
 pub use crate::types::keystore::PASSPHRASE_ENV;
 
@@ -86,7 +86,10 @@ pub(crate) fn encode_keystore_with_cost(
     cost: &KdfCost,
 ) -> Result<String, String> {
     match passphrase {
-        None => Ok(format!("{{\"master_seed_hex\":\"{}\"}}\n", hex_lower(seed))),
+        None => Ok(format!(
+            "{{\"master_seed_hex\":\"{}\"}}\n",
+            hex_encode_raw(seed)
+        )),
         Some(passphrase) => encrypt_seed(seed, passphrase, cost),
     }
 }
@@ -241,9 +244,9 @@ fn encrypt_seed(seed: &[u8; 32], passphrase: &str, cost: &KdfCost) -> Result<Str
         cost.m_kib,
         cost.t,
         cost.p,
-        hex_lower(&salt),
-        hex_lower(&nonce),
-        hex_lower(&ciphertext),
+        hex_encode_raw(&salt),
+        hex_encode_raw(&nonce),
+        hex_encode_raw(&ciphertext),
     ))
 }
 
@@ -282,16 +285,6 @@ fn u32_field(v: &Value, pointer: &str) -> Result<u32, String> {
 fn hex_field(v: &Value, pointer: &str) -> Result<Vec<u8>, String> {
     hex_decode(text_field(v, pointer)?)
         .map_err(|_| format!("keystore field {pointer} is not valid hex"))
-}
-
-/// Lower-case hex, no `0x` prefix: the keystore field shape.
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(s, "{b:02x}");
-    }
-    s
 }
 
 /// Overwrite a secret buffer with zeros.
