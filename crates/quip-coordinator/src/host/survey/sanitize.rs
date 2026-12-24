@@ -354,7 +354,8 @@ mod tests {
         assert_eq!(clamp_utf8("héllo", 2), "h");
         let value = "日本語エミュ";
         for max in 0..value.len() + 2 {
-            assert!(std::str::from_utf8(clamp_utf8(value, max).as_bytes()).is_ok());
+            let clamped = clamp_utf8(value, max);
+            assert_eq!(std::str::from_utf8(clamped.as_bytes()), Ok(clamped));
         }
     }
 

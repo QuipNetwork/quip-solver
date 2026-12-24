@@ -10,7 +10,7 @@ mod pow;
 use crate::coordinator::round::{RoundEvent, RoundState};
 use crate::coordinator::state::CoordinatorState;
 use crate::coordinator::{ResultSink, WorkSource};
-use crate::miner::session::stream::coord;
+use crate::miner::MinerBroadcast as _;
 use crate::types::snapshot::MiningSnapshot;
 use poll::{FeederLoopState, PollCtx, PollFlow};
 use quip_proto::v1::{coord_msg, SetTarget};
@@ -98,19 +98,6 @@ struct MinerThroughput {
     salts_per_s: f64,
 }
 
-/// Broadcast `target` to every live miner off-lock: clone the outbound senders
-/// under the state lock, drop it, then await the sends so the fan-out never
-/// holds the state lock across I/O.
-async fn broadcast_set_target(state: &Arc<Mutex<CoordinatorState>>, target: SetTarget) {
-    let senders: Vec<_> = {
-        let st = state.lock().await;
-        st.sessions.outbound.values().cloned().collect()
-    };
-    for tx in senders {
-        let _ = tx.send(Ok(coord(coord_msg::Msg::SetTarget(target)))).await;
-    }
-}
-
 /// Push a refreshed topology to every live miner off-lock. Live sessions only
 /// receive `Topology` at handshake, so a topology that first becomes available
 /// (miner connected before the first snapshot) or changes on reseed must be
@@ -120,18 +107,11 @@ pub(crate) async fn broadcast_topology(
     state: &Arc<Mutex<CoordinatorState>>,
     topo: quip_proto::v1::Topology,
 ) {
-    let senders: Vec<_> = {
-        let st = state.lock().await;
-        st.sessions.outbound.values().cloned().collect()
-    };
-    for tx in senders {
-        let _ = tx
-            .send(Ok(coord(coord_msg::Msg::Topology(topo.clone()))))
-            .await;
-    }
+    let topo_hash = topo.hash.clone();
+    let _ = state.broadcast(coord_msg::Msg::Topology(topo)).await;
     // A miner that joined before this topology was cached could not
     // calibrate at its handshake. Its `Calibrate` follows the `Topology`.
-    crate::coordinator::calibration::send_due(state, &topo.hash).await;
+    crate::coordinator::calibration::send_due(state, &topo_hash).await;
 }
 
 /// Fan out a protocol `Cancel(max_generation)` to every live miner on reseed so
@@ -179,20 +159,20 @@ const SLOW_STATE: Duration = Duration::from_secs(10);
 
 /// Per-entry timer so a slow or retrying state warns once, not every poll.
 struct StateHold {
-    entered: std::time::Instant,
+    entered: tokio::time::Instant,
     warned: bool,
 }
 
 impl StateHold {
     fn new() -> Self {
         Self {
-            entered: std::time::Instant::now(),
+            entered: tokio::time::Instant::now(),
             warned: false,
         }
     }
 
     fn reset(&mut self) {
-        self.entered = std::time::Instant::now();
+        self.entered = tokio::time::Instant::now();
         self.warned = false;
     }
 
@@ -428,13 +408,12 @@ async fn drive_to_mining<W: WorkSource + ?Sized>(
             tokio::select! {
                 () = tokio::time::sleep(params.poll_interval) => {}
                 _ = stop.changed() => {
-                    let _ = machine.transition(RoundEvent::Shutdown);
                     return None;
                 }
             }
         }
 
-        let next = machine.transition(event)?;
+        let next = machine.transition(event);
         if next != machine {
             next.log_entry(generation);
             walk.hold.reset();
@@ -510,7 +489,6 @@ pub async fn feeder_loop<E: WorkSource + ResultSink + ?Sized>(
         tokio::select! {
             () = tokio::time::sleep(params.poll_interval) => {}
             _ = stop.changed() => {
-                loop_state.notify_shutdown();
                 break;
             }
         }

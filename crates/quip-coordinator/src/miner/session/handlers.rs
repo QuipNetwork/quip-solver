@@ -122,21 +122,20 @@ async fn admit<S: SessionHost>(
         return None;
     };
 
-    let miner_id = hello.miner_id.clone();
-    let caps = hello.capabilities.clone().unwrap_or_default();
+    let miner_id = hello.miner_id;
+    let capabilities_present = hello.capabilities.is_some();
+    let offered_protocol = hello.capabilities.as_ref().map(|c| c.protocol_version);
     let (token_ok, protocol_ok, configure) = {
         let st = state.lock().await;
         let sessions = st.sessions();
-        let expected = sessions
+        let token_ok = sessions
             .expected_tokens
             .get(&miner_id)
-            .cloned()
-            .unwrap_or_default();
-        let token_ok = !expected.is_empty() && hello.session_token == expected;
+            .is_some_and(|expected| !expected.is_empty() && hello.session_token == *expected);
         // A solver speaks one version. Run the session on that version when the
         // coordinator supports it.
-        let protocol_ok = hello.capabilities.is_some()
-            && COORDINATOR_PROTOCOL_VERSIONS.contains(&caps.protocol_version);
+        let protocol_ok =
+            offered_protocol.is_some_and(|v| COORDINATOR_PROTOCOL_VERSIONS.contains(&v));
         let configure = sessions
             .configure
             .get(&miner_id)
@@ -156,7 +155,7 @@ async fn admit<S: SessionHost>(
     if token_ok && protocol_ok {
         return Some(Admitted {
             miner_id,
-            caps,
+            caps: hello.capabilities.unwrap_or_default(),
             configure,
         });
     }
@@ -166,8 +165,8 @@ async fn admit<S: SessionHost>(
         miner = %miner_id,
         token_ok,
         protocol_ok,
-        capabilities_present = hello.capabilities.is_some(),
-        offered_protocol = ?hello.capabilities.as_ref().map(|c| c.protocol_version),
+        capabilities_present,
+        offered_protocol = ?offered_protocol,
         supported_protocols = ?COORDINATOR_PROTOCOL_VERSIONS,
         "miner handshake rejected; dropping session"
     );

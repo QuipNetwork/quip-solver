@@ -26,7 +26,7 @@ pub fn node_id_from_account(account: &[u8; 32]) -> String {
 ///
 /// Returns `None` and warns if a field exceeds its bound or the miner plan is empty.
 /// Does not fail the walk.
-pub(crate) fn build_descriptor_payload(
+fn build_descriptor_payload(
     params: &DescriptorParams,
     account: [u8; 32],
 ) -> Option<NodeDescriptorV2Input> {

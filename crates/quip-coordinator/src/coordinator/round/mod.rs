@@ -45,8 +45,6 @@ pub(crate) enum RoundEvent {
     Failed,
     /// A new qblock head arrived. Return to [`RoundState::StopMining`].
     NewHead,
-    /// The process is stopping. The machine ends.
-    Shutdown,
     /// A proof that clears the round is pending in the transaction pool.
     /// Stop the miners and wait for the block that includes it.
     WinPending,
@@ -61,29 +59,40 @@ impl RoundState {
         Self::StopMining
     }
 
-    /// Next state, or `None` when the machine should stop.
+    /// Next state for `event`.
     #[must_use]
-    pub(crate) fn transition(self, event: RoundEvent) -> Option<Self> {
+    pub(crate) fn transition(self, event: RoundEvent) -> Self {
         match event {
-            RoundEvent::Shutdown => None,
-            RoundEvent::NewHead => Some(Self::StopMining),
-            RoundEvent::Failed => Some(self),
-            RoundEvent::WinPending => Some(match self {
+            RoundEvent::NewHead => Self::StopMining,
+            RoundEvent::Failed => self,
+            RoundEvent::WinPending => match self {
                 Self::StartMining => Self::AwaitingQBlock,
-                other => other,
-            }),
-            RoundEvent::Resume => Some(match self {
+                Self::StopMining
+                | Self::ValidatorSynced
+                | Self::AccountFunded
+                | Self::MinerRegistered
+                | Self::RequirementsDownloaded
+                | Self::DescriptorFiled
+                | Self::AwaitingQBlock => self,
+            },
+            RoundEvent::Resume => match self {
                 Self::AwaitingQBlock => Self::StopMining,
-                other => other,
-            }),
+                Self::StopMining
+                | Self::ValidatorSynced
+                | Self::AccountFunded
+                | Self::MinerRegistered
+                | Self::RequirementsDownloaded
+                | Self::DescriptorFiled
+                | Self::StartMining => self,
+            },
             RoundEvent::Succeeded => match self {
-                Self::StopMining => Some(Self::ValidatorSynced),
-                Self::ValidatorSynced => Some(Self::AccountFunded),
-                Self::AccountFunded => Some(Self::MinerRegistered),
-                Self::MinerRegistered => Some(Self::RequirementsDownloaded),
-                Self::RequirementsDownloaded => Some(Self::DescriptorFiled),
-                Self::DescriptorFiled => Some(Self::StartMining),
-                Self::StartMining | Self::AwaitingQBlock => Some(self),
+                Self::StopMining => Self::ValidatorSynced,
+                Self::ValidatorSynced => Self::AccountFunded,
+                Self::AccountFunded => Self::MinerRegistered,
+                Self::MinerRegistered => Self::RequirementsDownloaded,
+                Self::RequirementsDownloaded => Self::DescriptorFiled,
+                Self::DescriptorFiled => Self::StartMining,
+                Self::StartMining | Self::AwaitingQBlock => self,
             },
         }
     }
@@ -145,18 +154,6 @@ impl fmt::Display for RoundState {
 mod tests {
     use super::{RoundEvent, RoundState};
 
-    fn step(state: RoundState, event: RoundEvent) -> RoundState {
-        let next = state.transition(event);
-        assert!(
-            next.is_some(),
-            "expected {state:?} + {event:?} to continue the round"
-        );
-        match next {
-            Some(s) => s,
-            None => state,
-        }
-    }
-
     /// The pre-mining walk, in order. `AwaitingQBlock` is off the walk: the
     /// feeder enters it from `StartMining` and leaves it through
     /// `StopMining`.
@@ -189,7 +186,7 @@ mod tests {
         let mut state = RoundState::start();
         let mut seen = vec![state];
         for _ in 0..6 {
-            state = step(state, RoundEvent::Succeeded);
+            state = state.transition(RoundEvent::Succeeded);
             seen.push(state);
         }
         assert_eq!(seen, WALK);
@@ -199,7 +196,7 @@ mod tests {
     fn win_pending_moves_only_start_mining_to_awaiting_qblock() {
         assert_eq!(
             RoundState::StartMining.transition(RoundEvent::WinPending),
-            Some(RoundState::AwaitingQBlock)
+            RoundState::AwaitingQBlock
         );
         for state in ALL {
             if state == RoundState::StartMining {
@@ -207,7 +204,7 @@ mod tests {
             }
             assert_eq!(
                 state.transition(RoundEvent::WinPending),
-                Some(state),
+                state,
                 "{state:?} must ignore WinPending"
             );
         }
@@ -217,12 +214,12 @@ mod tests {
     fn resume_moves_only_awaiting_qblock_to_stop_mining() {
         assert_eq!(
             RoundState::AwaitingQBlock.transition(RoundEvent::Resume),
-            Some(RoundState::StopMining)
+            RoundState::StopMining
         );
         for state in WALK {
             assert_eq!(
                 state.transition(RoundEvent::Resume),
-                Some(state),
+                state,
                 "{state:?} must ignore Resume"
             );
         }
@@ -233,34 +230,24 @@ mod tests {
     #[test]
     fn mining_states_hold_on_succeeded() {
         for state in [RoundState::StartMining, RoundState::AwaitingQBlock] {
-            assert_eq!(
-                state.transition(RoundEvent::Succeeded),
-                Some(state),
-                "{state:?}"
-            );
+            assert_eq!(state.transition(RoundEvent::Succeeded), state, "{state:?}");
         }
     }
 
-    /// From every state: a failed step stays and retries, a new head (a win
-    /// during mining included) returns to `StopMining`, and shutdown stops
-    /// the machine.
+    /// From every state: a failed step stays and retries, and a new head (a
+    /// win during mining included) returns to `StopMining`.
     #[test]
-    fn every_state_retries_on_failure_restarts_on_new_head_and_stops_on_shutdown() {
+    fn every_state_retries_on_failure_and_restarts_on_new_head() {
         for state in ALL {
             assert_eq!(
                 state.transition(RoundEvent::Failed),
-                Some(state),
+                state,
                 "{state:?} must stay and retry"
             );
             assert_eq!(
                 state.transition(RoundEvent::NewHead),
-                Some(RoundState::StopMining),
+                RoundState::StopMining,
                 "{state:?} on NewHead"
-            );
-            assert_eq!(
-                state.transition(RoundEvent::Shutdown),
-                None,
-                "{state:?} on Shutdown"
             );
         }
     }

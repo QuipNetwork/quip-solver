@@ -279,7 +279,13 @@ async fn prepare(
         .await
         .map_err(|skip| match skip {
             CalibrationSkip::Read(e) => CalibrateError::Rpc(format!("read reference winners: {e}")),
-            other => CalibrateError::Usage(format!("cannot calibrate: {other}")),
+            CalibrationSkip::Disabled
+            | CalibrationSkip::NoFamily
+            | CalibrationSkip::BadTopologyHash(_)
+            | CalibrationSkip::BadKinds(_)
+            | CalibrationSkip::NoWinners => {
+                CalibrateError::Usage(format!("cannot calibrate: {skip}"))
+            }
         })?;
     Ok((plan, topology_of(&snapshot)))
 }

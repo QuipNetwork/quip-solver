@@ -1,9 +1,9 @@
 //! Per-poll state and phase helpers for [`super::feeder_loop`].
 
 use super::{
-    broadcast_cancel, broadcast_set_target, broadcast_topology, drive_to_mining, lease, mempool,
-    pow, stop_mining, target_from_snapshot, Draw, FeedState, FeederParams, MinerThroughput,
-    AWAIT_QBLOCK_POLL, CONSUMPTION_EMA_ALPHA, FEEDER_HEARTBEAT,
+    broadcast_cancel, broadcast_topology, drive_to_mining, lease, mempool, pow, stop_mining,
+    target_from_snapshot, Draw, FeedState, FeederParams, MinerThroughput, AWAIT_QBLOCK_POLL,
+    CONSUMPTION_EMA_ALPHA, FEEDER_HEARTBEAT,
 };
 use crate::coordinator::round::decay::{DecayAlgorithm, DecayModel, EnergyCurve};
 use crate::coordinator::round::log::RoundLog;
@@ -12,10 +12,11 @@ use crate::coordinator::round::stash::{Candidate, WinTimeCheck};
 use crate::coordinator::round::{RoundEvent, RoundState};
 use crate::coordinator::state::CoordinatorState;
 use crate::coordinator::{ResultSink, WorkSource};
+use crate::miner::MinerBroadcast as _;
 use crate::types::proof::{Proof, SubmitAction, SubmitReceipt};
 use crate::types::snapshot::MiningSnapshot;
 use crate::types::topology::Topology;
-use quip_proto::v1::SetTarget;
+use quip_proto::v1::{coord_msg, SetTarget};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{watch, Mutex};
@@ -53,21 +54,21 @@ pub(super) struct FeederLoopState {
     generation: u64,
     salt_ctr: u64,
     /// Monotonic anchor for block-time estimation (win-time submission).
-    start: std::time::Instant,
+    start: tokio::time::Instant,
     /// Per-miner smoothed jobs-consumed-per-poll, driving the adaptive window.
     consumption_ema: HashMap<String, f64>,
     /// Per-miner lease throughput, for lease sizing.
     salt_rates: HashMap<String, crate::coordinator::scoring::lease::SaltRate>,
     /// When lease rates were last updated, so each update covers the real
     /// time since the previous one rather than the nominal poll interval.
-    last_rate_update: std::time::Instant,
+    last_rate_update: tokio::time::Instant,
     /// Last difficulty triple broadcast to miners, so we only re-push on change
     /// within a round. A reseed always pushes `Topology` and `SetTarget` again.
     last_broadcast: Option<(i64, u32, u32)>,
     /// Last snapshot-poll outcome, so the feeder narrates transitions instead of
     /// one line per poll. `None` until the first poll completes.
     feed_state: Option<FeedState>,
-    last_heartbeat: std::time::Instant,
+    last_heartbeat: tokio::time::Instant,
     /// Completion and reject totals printed on the last heartbeat, per miner.
     /// The next heartbeat reports the delta from this map so the line does not
     /// depend on which poll it lands on.
@@ -91,7 +92,7 @@ pub(super) struct FeederLoopState {
 
 impl FeederLoopState {
     pub(super) fn new(max_submit_attempts: u32) -> Self {
-        let now = std::time::Instant::now();
+        let now = tokio::time::Instant::now();
         Self {
             current_head: None,
             last_block_number: 0,
@@ -113,12 +114,6 @@ impl FeederLoopState {
             orders_read_at: 0,
             pool_watch: PoolWatch::new(),
             round_log: None,
-        }
-    }
-
-    pub(super) fn notify_shutdown(&self) {
-        if let Some(s) = self.round {
-            let _ = s.transition(RoundEvent::Shutdown);
         }
     }
 
@@ -297,12 +292,9 @@ impl FeederLoopState {
                 log.resume();
             }
         }
-        let next = match self.round {
+        let machine = match self.round {
             Some(s) => s.transition(event),
-            None => Some(RoundState::start()),
-        };
-        let Some(machine) = next else {
-            return false;
+            None => RoundState::start(),
         };
         self.generation = self.generation.saturating_add(1);
         machine.log_entry(self.generation);
@@ -376,7 +368,7 @@ impl FeederLoopState {
         // SetTarget go out on every reseed, even when the values match
         // the last round. Staging happens only after these sends.
         broadcast_topology(ctx.state, topo_proto).await;
-        broadcast_set_target(ctx.state, target).await;
+        let _ = ctx.state.broadcast(coord_msg::Msg::SetTarget(target)).await;
         self.last_broadcast = Some(target_key);
         self.current_head = Some(snap.last_proof_block_hash);
     }
@@ -406,7 +398,7 @@ impl FeederLoopState {
                 log.lock()
                     .await
                     .log_heartbeat(snap.block_number, self.generation, validated, true);
-                self.last_heartbeat = std::time::Instant::now();
+                self.last_heartbeat = tokio::time::Instant::now();
             }
         }
         let mut view = ctx.params.metrics.chain();
@@ -414,10 +406,7 @@ impl FeederLoopState {
         ctx.params.metrics.set_chain(view);
         tokio::select! {
             () = tokio::time::sleep(AWAIT_QBLOCK_POLL.min(ctx.params.poll_interval)) => PollFlow::NextPoll,
-            _ = stop.changed() => {
-                let _ = RoundState::AwaitingQBlock.transition(RoundEvent::Shutdown);
-                PollFlow::Stop
-            }
+            _ = stop.changed() => PollFlow::Stop,
         }
     }
 
@@ -433,9 +422,7 @@ impl FeederLoopState {
         if let Some(log) = &self.round_log {
             log.lock().await.observe_pending(win, snap.max_energy_milli);
         }
-        self.round = self
-            .round
-            .and_then(|s| s.transition(RoundEvent::WinPending));
+        self.round = self.round.map(|s| s.transition(RoundEvent::WinPending));
         self.generation = self.generation.saturating_add(1);
         RoundState::AwaitingQBlock.log_entry(self.generation);
         let cancelled_jobs = stop_mining(ctx.state, self.generation).await;
@@ -499,7 +486,7 @@ impl FeederLoopState {
                 min_diversity_milli = key.2,
                 "difficulty target changed; broadcasting to miners"
             );
-            broadcast_set_target(state, target).await;
+            let _ = state.broadcast(coord_msg::Msg::SetTarget(target)).await;
             self.last_broadcast = Some(key);
         }
         target
@@ -535,7 +522,7 @@ impl FeederLoopState {
             );
         }
         let rate_secs = self.last_rate_update.elapsed().as_secs_f64();
-        self.last_rate_update = std::time::Instant::now();
+        self.last_rate_update = tokio::time::Instant::now();
         let draw = Draw {
             snap,
             miner_identity: ctx.params.miner_identity,
@@ -701,7 +688,7 @@ impl FeederLoopState {
                 .await
                 .log_heartbeat(current_block, self.generation, validated, false);
         }
-        self.last_heartbeat = std::time::Instant::now();
+        self.last_heartbeat = tokio::time::Instant::now();
     }
 
     /// Submit a due win-time candidate off-lock and record the chain outcome.

@@ -56,24 +56,17 @@ pub(crate) struct PowOutcome<'a> {
 }
 
 /// Outcome of the immediate-submit step in [`settle_pow_result`].
-struct SubmitStep {
-    submitted: bool,
-    /// Set when an accepted proof fails to submit for a transient reason: keep
-    /// it for the win-time retry loop instead of dropping a genuine winner.
-    retain_for_retry: bool,
-    /// Chain detail of the submit attempt, kept for the attempt record; `None`
-    /// when this result never reached the gate that triggers a submit.
-    receipt: Option<Result<SubmitReceipt, String>>,
-}
-
-impl SubmitStep {
-    fn skipped() -> Self {
-        Self {
-            submitted: false,
-            retain_for_retry: false,
-            receipt: None,
-        }
-    }
+enum SubmitStep {
+    /// Result did not reach the submit gate.
+    Skipped,
+    /// Accepted proof submitted to the chain.
+    Submitted(SubmitReceipt),
+    /// Submit attempt did not succeed; `retain_for_retry` keeps a genuine
+    /// winner for the win-time retry loop on transient failures.
+    Failed {
+        retain_for_retry: bool,
+        receipt: Result<SubmitReceipt, String>,
+    },
 }
 
 /// Submit an accepted outcome that beats the round best, keep a transient
@@ -83,20 +76,20 @@ pub(crate) async fn settle_pow_result<R: ResultSink + ?Sized>(
     sink: &R,
     state: &Arc<Mutex<CoordinatorState>>,
     submit_notify: &Arc<Mutex<Option<oneshot::Sender<()>>>>,
-    outcome: PowOutcome<'_>,
+    mut outcome: PowOutcome<'_>,
 ) {
     let topology_hash = job_topology_hash(outcome.job)
         .map(<[u8]>::to_vec)
         .unwrap_or_default();
-    let step = submit_if_best(sink, state, submit_notify, &outcome, &topology_hash).await;
-    record_and_stash(state, &outcome, topology_hash, step).await;
+    let step = submit_if_best(sink, state, submit_notify, &mut outcome, &topology_hash).await;
+    record_and_stash(state, &mut outcome, topology_hash, step).await;
 }
 
 async fn submit_if_best<R: ResultSink + ?Sized>(
     sink: &R,
     state: &Arc<Mutex<CoordinatorState>>,
     submit_notify: &Arc<Mutex<Option<oneshot::Sender<()>>>>,
-    outcome: &PowOutcome<'_>,
+    outcome: &mut PowOutcome<'_>,
     topology_hash: &[u8],
 ) -> SubmitStep {
     if !outcome.validated.accepted
@@ -105,7 +98,7 @@ async fn submit_if_best<R: ResultSink + ?Sized>(
             outcome.current_best_milli,
         )
     {
-        return SubmitStep::skipped();
+        return SubmitStep::Skipped;
     }
     let proof = Proof {
         job_id: outcome.job_id.to_vec(),
@@ -115,7 +108,7 @@ async fn submit_if_best<R: ResultSink + ?Sized>(
         // Diverse gate-passing subset, capped at the
         // pallet's MAX_PROOF_SOLUTIONS (not all raw rows,
         // which would fail bounded-vec decode).
-        solutions: outcome.validated.selected_solutions.clone(),
+        solutions: std::mem::take(&mut outcome.validated.selected_solutions),
         is_pow: outcome.job.provenance.as_ref().is_some_and(|p| p.is_pow),
         order_id: outcome
             .job
@@ -142,25 +135,21 @@ async fn submit_if_best<R: ResultSink + ?Sized>(
             outcome.gates.min_energy_milli,
         );
     }
-    let (submitted, retain_for_retry) =
-        apply_pow_submit_receipt(state, submit_notify, outcome, &submit_result).await;
-    SubmitStep {
-        submitted,
-        retain_for_retry,
-        receipt: Some(submit_result),
-    }
+    apply_pow_submit_receipt(state, submit_notify, outcome, submit_result).await
 }
 
 async fn apply_pow_submit_receipt(
     state: &Arc<Mutex<CoordinatorState>>,
     submit_notify: &Arc<Mutex<Option<oneshot::Sender<()>>>>,
     outcome: &PowOutcome<'_>,
-    submit_result: &Result<SubmitReceipt, String>,
-) -> (bool, bool) {
+    submit_result: Result<SubmitReceipt, String>,
+) -> SubmitStep {
     let action = submit_result.as_ref().map(|r| r.action);
     if matches!(action, Ok(SubmitAction::Success)) {
-        record_pow_submit_success(state, submit_notify, outcome).await;
-        return (true, false);
+        if let Ok(receipt) = submit_result {
+            record_pow_submit_success(state, submit_notify, outcome).await;
+            return SubmitStep::Submitted(receipt);
+        }
     }
     log_pow_submit_failure(outcome.job_id, action);
     let st = state.lock().await;
@@ -170,7 +159,10 @@ async fn apply_pow_submit_receipt(
         st.metrics.record_submission_error(outcome.miner_id);
     }
     let retain_for_retry = matches!(action, Ok(SubmitAction::Retry) | Err(_));
-    (false, retain_for_retry)
+    SubmitStep::Failed {
+        retain_for_retry,
+        receipt: submit_result,
+    }
 }
 
 async fn record_pow_submit_success(
@@ -212,7 +204,7 @@ fn log_pow_submit_failure(job_id: &[u8], action: Result<SubmitAction, &String>) 
 
 async fn record_and_stash(
     state: &Arc<Mutex<CoordinatorState>>,
-    outcome: &PowOutcome<'_>,
+    outcome: &mut PowOutcome<'_>,
     topology_hash: Vec<u8>,
     step: SubmitStep,
 ) {
@@ -224,19 +216,25 @@ async fn record_and_stash(
             .await
             .observe_result(outcome.validated.raw_best_energy_milli);
     }
+    let (submitted, retain_for_retry, ok_receipt) = match &step {
+        SubmitStep::Skipped => (false, false, None),
+        SubmitStep::Submitted(receipt) => (true, false, Some(receipt)),
+        SubmitStep::Failed {
+            retain_for_retry,
+            receipt,
+        } => (false, *retain_for_retry, receipt.as_ref().ok()),
+    };
     let mut st = state.lock().await;
     st.results_validated += 1;
     let qblock_id = st.qblock_id;
-    let stash_changed = if !outcome.validated.accepted || step.retain_for_retry {
+    let stash_changed = if !outcome.validated.accepted || retain_for_retry {
         stash_candidate(&mut st, outcome, topology_hash)
     } else {
         false
     };
-    let pow_sequence = step
-        .submitted
+    let pow_sequence = submitted
         .then(|| st.metrics.chain().miner_info.map(|i| i.proofs_submitted))
         .flatten();
-    let ok_receipt = step.receipt.as_ref().and_then(|r| r.as_ref().ok());
     let ctx = crate::observe::attempt::AttemptContext {
         miner_type: st
             .miner_types
@@ -264,10 +262,10 @@ async fn record_and_stash(
         outcome.job_id,
         outcome.job,
         &outcome.validated,
-        step.submitted,
+        submitted,
         &ctx,
     );
-    let summary = (stash_changed || step.submitted).then(|| {
+    let summary = (stash_changed || submitted).then(|| {
         crate::observe::attempt::summary_body(
             qblock_id,
             st.current_best_milli,
@@ -287,7 +285,7 @@ async fn record_and_stash(
 
 fn stash_candidate(
     st: &mut CoordinatorState,
-    outcome: &PowOutcome<'_>,
+    outcome: &mut PowOutcome<'_>,
     topology_hash: Vec<u8>,
 ) -> bool {
     let is_pow = outcome.job.provenance.as_ref().is_some_and(|p| p.is_pow);
@@ -313,7 +311,7 @@ fn stash_candidate(
             best_energy_milli: outcome.validated.raw_best_energy_milli,
             diversity_milli: outcome.validated.diversity_milli,
             n_valid: outcome.validated.n_valid,
-            solutions: outcome.validated.stash_solutions.clone(),
+            solutions: std::mem::take(&mut outcome.validated.stash_solutions),
             is_pow,
             order_id,
             device_access_time_us: outcome.device_access_time_us,

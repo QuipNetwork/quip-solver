@@ -167,6 +167,10 @@ struct RunState {
     total: usize,
 }
 
+fn lock_unpoisoned<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl RunState {
     fn new(total: usize) -> Self {
         Self {
@@ -178,39 +182,28 @@ impl RunState {
         }
     }
 
-    #[expect(
-        clippy::unwrap_used,
-        reason = "StdMutex poison only if a prior holder panicked"
-    )]
     fn note_dispatch(&self, job_id: Vec<u8>) {
         let now = Instant::now();
-        let _ = self.dispatch_at.lock().unwrap().insert(job_id, now);
-        let mut span = self.span.lock().unwrap();
+        let _ = lock_unpoisoned(&self.dispatch_at).insert(job_id, now);
+        let mut span = lock_unpoisoned(&self.span);
         if span.0.is_none() {
             span.0 = Some(now);
         }
     }
 
     #[expect(
-        clippy::unwrap_used,
         clippy::cast_possible_truncation,
-        reason = "StdMutex poison only if a prior holder panicked; wall-clock ms fit in u64 for drive runs"
+        reason = "wall-clock ms fit in u64 for drive runs"
     )]
     fn wall_ms_since_dispatch(&self, job_id: &[u8]) -> u64 {
-        self.dispatch_at
-            .lock()
-            .unwrap()
+        lock_unpoisoned(&self.dispatch_at)
             .remove(job_id)
             .map_or(0, |t| t.elapsed().as_millis() as u64)
     }
 
-    #[expect(
-        clippy::unwrap_used,
-        reason = "StdMutex poison only if a prior holder panicked"
-    )]
     fn record(&self, row: JobRow) {
-        self.rows.lock().unwrap().push(row);
-        self.span.lock().unwrap().1 = Some(Instant::now());
+        lock_unpoisoned(&self.rows).push(row);
+        lock_unpoisoned(&self.span).1 = Some(Instant::now());
     }
 
     /// Count jobs no miner can serve as terminal failures, including live updates.
@@ -223,24 +216,19 @@ impl RunState {
 
     /// Real wall-clock span first-dispatch → last-result, in ms.
     #[expect(
-        clippy::unwrap_used,
         clippy::cast_possible_truncation,
-        reason = "StdMutex poison only if a prior holder panicked; wall-clock ms fit in u64 for drive runs"
+        reason = "wall-clock ms fit in u64 for drive runs"
     )]
     fn wall_span_ms(&self) -> u64 {
-        let span = self.span.lock().unwrap();
+        let span = lock_unpoisoned(&self.span);
         match (span.0, span.1) {
             (Some(start), Some(end)) => end.saturating_duration_since(start).as_millis() as u64,
             _ => 0,
         }
     }
 
-    #[expect(
-        clippy::unwrap_used,
-        reason = "StdMutex poison only if a prior holder panicked"
-    )]
     fn is_complete(&self) -> bool {
-        self.rows.lock().unwrap().len() >= self.total
+        lock_unpoisoned(&self.rows).len() >= self.total
     }
 }
 
@@ -249,7 +237,7 @@ impl RunState {
 /// production's [`run_session`](crate::miner::session::handlers::run_session).
 struct DriveManyService {
     state: Arc<Mutex<CoordinatorState>>,
-    jobs: Arc<Mutex<Vec<Job>>>,
+    jobs: Mutex<Vec<Job>>,
     run: Arc<RunState>,
 }
 
@@ -335,15 +323,9 @@ async fn handle_lease_result(
         crate::coordinator::scoring::lease::verify_and_select(&generator, &view, &target, result)
             .is_ok_and(|(_, validated)| validated.accepted);
     if winner {
-        #[expect(
-            clippy::unwrap_used,
-            reason = "StdMutex poison only if a prior holder panicked"
-        )]
-        {
-            let mut winners = run.lease_winners.lock().unwrap();
-            let count = winners.entry(result.job_id.clone()).or_default();
-            *count += 1;
-        }
+        let mut winners = lock_unpoisoned(&run.lease_winners);
+        let count = winners.entry(result.job_id.clone()).or_default();
+        *count += 1;
     }
 }
 
@@ -356,14 +338,7 @@ async fn handle_lease_done(
     if !is_lease {
         return;
     }
-    #[expect(
-        clippy::unwrap_used,
-        reason = "StdMutex poison only if a prior holder panicked"
-    )]
-    let winners = run
-        .lease_winners
-        .lock()
-        .unwrap()
+    let winners = lock_unpoisoned(&run.lease_winners)
         .remove(&done.job_id)
         .unwrap_or(0);
     let wall_ms = run.wall_ms_since_dispatch(&done.job_id);
@@ -409,7 +384,8 @@ async fn handle_fatal(state: &Arc<Mutex<CoordinatorState>>, run: &Arc<RunState>)
     };
     for j in inflight {
         let wall_ms = run.wall_ms_since_dispatch(&j.job_id);
-        run.record(failing_row(j.job_id.clone(), job_is_pow(&j), wall_ms));
+        let is_pow = job_is_pow(&j);
+        run.record(failing_row(j.job_id, is_pow, wall_ms));
     }
 }
 
@@ -615,8 +591,7 @@ fn spawn_miner_session<E: SessionEvents + 'static>(
 /// spawned (drive CLI setup failures are fatal).
 #[expect(
     clippy::print_stderr,
-    clippy::unwrap_used,
-    reason = "drive CLI: StdMutex poison only if a prior holder panicked; eprintln is drive CLI interrupt notice"
+    reason = "eprintln is drive CLI interrupt notice"
 )]
 pub async fn run_drive(p: DriveManyParams<'_>) -> DriveManyReport {
     let sock_path = p.sock_path;
@@ -628,7 +603,7 @@ pub async fn run_drive(p: DriveManyParams<'_>) -> DriveManyReport {
     st.set_topology(p.topology);
     st.target = p.target;
     let total = p.jobs.len();
-    let jobs = Arc::new(Mutex::new(p.jobs));
+    let jobs = Mutex::new(p.jobs);
     let run = Arc::new(RunState::new(total));
 
     let MinerSession {
@@ -676,7 +651,7 @@ pub async fn run_drive(p: DriveManyParams<'_>) -> DriveManyReport {
     let st = state.lock().await;
     let handshake_ok = st.router.caps(miner_id).is_some();
     let run_wall_ms = run.wall_span_ms();
-    let rows = run.rows.lock().unwrap().clone();
+    let rows = lock_unpoisoned(&run.rows).clone();
     DriveManyReport {
         handshake_ok,
         rows,
@@ -738,7 +713,7 @@ mod tests {
             let run = Arc::new(RunState::new(jobs.len()));
             let service = DriveManyService {
                 state: Arc::clone(&state),
-                jobs: Arc::new(Mutex::new(jobs)),
+                jobs: Mutex::new(jobs),
                 run: Arc::clone(&run),
             };
             let service = SessionService::new(Arc::clone(&state), Arc::new(service));

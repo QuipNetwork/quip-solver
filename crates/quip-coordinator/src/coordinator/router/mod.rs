@@ -382,21 +382,15 @@ impl Router {
         } else {
             capable.into_iter().next()
         };
-        let mut pending = Some(job);
         if let Some(id) = chosen {
             if let Some(queue) = self.miners.get_mut(&id) {
-                if let Some(staged) = pending.take() {
-                    queue.staged.push_back(staged);
-                }
-            }
-            if pending.is_none() {
+                queue.staged.push_back(job);
                 if tracked {
                     let _ = self.mempool_in_flight.insert(job_id, id.clone());
                 }
                 return Some(id);
             }
         }
-        let job = pending?;
         if tracked {
             // No miner takes the mempool job. The caller clears the read.
             // The job is not parked.

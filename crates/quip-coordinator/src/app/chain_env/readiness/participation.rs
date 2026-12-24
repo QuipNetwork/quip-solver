@@ -5,7 +5,7 @@ use crate::types::hex::hex_encode;
 
 /// Candidate qblock id the pallet accepts: one past the last minted qblock.
 #[must_use]
-pub(crate) fn candidate_qblock_id(latest: Option<u64>) -> u64 {
+fn candidate_qblock_id(latest: Option<u64>) -> u64 {
     latest.unwrap_or(0).saturating_add(1)
 }
 

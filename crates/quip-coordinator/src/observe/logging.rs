@@ -216,14 +216,17 @@ mod tests {
             LogLevel::Error,
         ] {
             let d = default_filter(level);
-            assert!(EnvFilter::try_new(&d).is_ok(), "{d}");
+            let _ = EnvFilter::try_new(&d).unwrap_or_else(|e| panic!("invalid filter {d}: {e}"));
         }
     }
 
     #[test]
     fn level_display_round_trips_to_directive_text() {
         assert_eq!(LogLevel::Warn.to_string(), "warn");
-        assert!(tracing::Level::from_str(LogLevel::Trace.as_str()).is_ok());
+        assert_eq!(
+            tracing::Level::from_str(LogLevel::Trace.as_str()).expect("valid trace level"),
+            tracing::Level::TRACE
+        );
     }
 
     #[test]

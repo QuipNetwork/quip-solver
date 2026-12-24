@@ -9,8 +9,13 @@ use std::sync::OnceLock;
 pub(crate) fn mock_miner() -> String {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
+        if let Ok(path) = std::env::var("QUIP_MOCK_MINER_BIN") {
+            if !path.is_empty() && std::path::Path::new(&path).is_file() {
+                return path;
+            }
+        }
         let status = std::process::Command::new(env!("CARGO"))
-            .args(["build", "-p", "quip-mock-miner"])
+            .args(["build", "--locked", "-p", "quip-mock-miner"])
             .status()
             .expect("build quip-mock-miner");
         assert!(status.success(), "failed to build quip-mock-miner");

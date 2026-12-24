@@ -880,7 +880,9 @@ mod verification {
             nonce: nonce.to_vec(),
             ..JobResult::default()
         };
-        assert!(verify_and_select(&lease, &verifier(), &open_target(), &result).is_ok());
+        let (_, validated) = verify_and_select(&lease, &verifier(), &open_target(), &result)
+            .expect("valid family lease result");
+        assert!(validated.accepted);
     }
 
     /// A `quip/polariton-static@1` lease on the conformance topology, and a

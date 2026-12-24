@@ -302,9 +302,7 @@ impl CoordinatorState {
             .collect();
         let mut jobs = Vec::with_capacity(owned.len());
         for id in owned {
-            let _ = self.inflight_owner.remove(&id);
-            let _ = self.lease_issued_at.remove(&id);
-            if let Some(job) = self.inflight.remove(&id) {
+            if let Some(job) = self.complete_inflight(&id) {
                 jobs.push(job);
             }
         }

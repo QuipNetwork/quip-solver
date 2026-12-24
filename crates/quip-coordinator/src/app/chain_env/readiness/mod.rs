@@ -19,18 +19,8 @@ mod test_support;
 pub use calibration::{
     plan_calibration, prepare_calibration, CalibrationSkip, CALIBRATION_DOWNLOAD_BUDGET,
 };
-#[expect(
-    unused_imports,
-    reason = "preserves the readiness::* path for crate callers"
-)]
-pub(crate) use descriptor::build_descriptor_payload;
 pub(crate) use descriptor::file_round_descriptor;
 pub use descriptor::node_id_from_account;
-#[expect(
-    unused_imports,
-    reason = "preserves the readiness::* path for crate callers"
-)]
-pub(crate) use participation::candidate_qblock_id;
 pub(crate) use participation::declare_round_participation;
 pub(crate) use registration::{register_round_miner, register_round_solver};
 
@@ -93,6 +83,13 @@ pub fn build_faucet(url: Option<&str>) -> Option<HttpFaucet> {
     }
 }
 
+/// Advance the startup round machine by one `Succeeded` step and log the new state.
+fn advance(state: RoundState) -> RoundState {
+    let next = state.transition(RoundEvent::Succeeded);
+    next.log_entry(0);
+    next
+}
+
 /// Drive the round machine through validator-synced, account-funded,
 /// miner-registered, requirements-downloaded, and descriptor-filed. Used at
 /// process start. Registration and descriptor never fail the walk. The feeder
@@ -139,24 +136,12 @@ where
             );
         }
     }
-    state = match state.transition(RoundEvent::Succeeded) {
-        Some(next) => {
-            next.log_entry(0);
-            next
-        }
-        None => state,
-    };
+    state = advance(state);
 
     let _ = ensure_funded(chain, faucet, account, funding, sleep)
         .await
         .map_err(ReadinessError::Funding)?;
-    state = match state.transition(RoundEvent::Succeeded) {
-        Some(next) => {
-            next.log_entry(0);
-            next
-        }
-        None => state,
-    };
+    state = advance(state);
 
     // Not fatal at startup, for the same reason an unreachable validator is
     // not: the node manager starts the coordinator and its validator together,
@@ -164,29 +149,16 @@ where
     // clear, and the feeder holds off mining and retries every round until it
     // succeeds.
     let _ = register_round_miner(chain, latches.miner_registered).await;
-    state = match state.transition(RoundEvent::Succeeded) {
-        Some(next) => {
-            next.log_entry(0);
-            next
-        }
-        None => state,
-    };
+    state = advance(state);
 
     let snap = chain
         .fetch_mining_snapshot(None, account, None)
         .await
         .map_err(|e| ReadinessError::Snapshot(e.to_string()))?
         .ok_or_else(|| ReadinessError::Snapshot("chain has no mining snapshot".into()))?;
-    state = match state.transition(RoundEvent::Succeeded) {
-        Some(next) => {
-            next.log_entry(0);
-            next
-        }
-        None => state,
-    };
+    let _ = advance(state);
 
     file_round_descriptor(chain, latches.descriptor_filed, descriptor, account).await;
-    let _ = state.transition(RoundEvent::Succeeded);
     Ok(snap)
 }
 

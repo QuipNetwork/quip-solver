@@ -55,19 +55,19 @@ pub struct CoordinatorService<R: ResultSink + ?Sized + 'static> {
 #[async_trait::async_trait]
 impl<R: ResultSink + ?Sized + 'static> SessionEvents for CoordinatorService<R> {
     async fn joined(&self, miner_id: &str, caps: &Capabilities) {
+        use quip_protocol::session::{algorithm_name, backend_name};
         let miner_caps = MinerCaps::from_capabilities(caps);
         {
             let mut st = self.state.lock().await;
-            st.router
-                .register_miner(miner_id.to_owned(), miner_caps.clone());
+            st.router.register_miner(miner_id.to_owned(), miner_caps);
         }
         tracing::info!(
             miner = %miner_id,
-            backend = %miner_caps.backend,
-            algorithm = %miner_caps.algorithm,
-            max_nodes = miner_caps.max_nodes,
-            max_edges = miner_caps.max_edges,
-            stream_width = miner_caps.stream_width,
+            backend = %backend_name(caps.backend()),
+            algorithm = %algorithm_name(caps.algorithm()),
+            max_nodes = caps.max_nodes,
+            max_edges = caps.max_edges,
+            stream_width = caps.stream_width,
             "miner registered"
         );
     }

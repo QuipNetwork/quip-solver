@@ -133,7 +133,7 @@ fn log_calibration_skip(skip: &CalibrationSkip, kinds: &[String]) {
                 "calibration skipped: cannot read reference winners; miners take jobs without it"
             );
         }
-        _ => {
+        CalibrationSkip::Disabled | CalibrationSkip::NoFamily | CalibrationSkip::NoWinners => {
             tracing::info!(reason = %skip, kinds = ?kinds, "calibration skipped");
         }
     }
