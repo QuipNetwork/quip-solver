@@ -78,10 +78,6 @@ impl SessionLink {
 ///
 /// The token, `Configure`, topology, and target come from `state`; every
 /// message after the handshake goes to `events`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "session loop is one cohesive handshake + message dispatch"
-)]
 pub async fn run_session<S: SessionHost, E: SessionEvents>(
     inbound: &mut (impl tokio_stream::Stream<Item = Result<MinerMsg, Status>> + Unpin),
     tx: &mpsc::Sender<Result<CoordMsg, Status>>,
@@ -89,13 +85,41 @@ pub async fn run_session<S: SessionHost, E: SessionEvents>(
     events: Arc<E>,
     cancel_timing: Arc<CancelTiming>,
 ) {
+    let Some(link) = handshake(inbound, tx, &state, events.as_ref(), &cancel_timing).await else {
+        return;
+    };
+    if events.settled(&link).await == Flow::End {
+        deregister(&state, &link.miner_id).await;
+        return;
+    }
+    let grants = spawn_dispatcher(&state, &events, &link).await;
+    message_loop(inbound, &link, &grants, events.as_ref(), &cancel_timing).await;
+    deregister(&state, &link.miner_id).await;
+}
+
+/// What the coordinator learned from an accepted `Hello`.
+struct Admitted {
+    miner_id: String,
+    caps: quip_proto::v1::Capabilities,
+    configure: Configure,
+}
+
+/// Read the miner's `Hello` and check its token and protocol version.
+///
+/// Returns `None` when the session must end. An authenticated miner on an
+/// unsupported version still gets `Welcome` before the session ends.
+async fn admit<S: SessionHost>(
+    inbound: &mut (impl tokio_stream::Stream<Item = Result<MinerMsg, Status>> + Unpin),
+    tx: &mpsc::Sender<Result<CoordMsg, Status>>,
+    state: &Mutex<S>,
+) -> Option<Admitted> {
     // 1. Hello
     let Some(Ok(MinerMsg {
         msg: Some(miner_msg::Msg::Hello(hello)),
     })) = inbound.next().await
     else {
         tracing::warn!("miner handshake rejected; expected Hello");
-        return;
+        return None;
     };
 
     let miner_id = hello.miner_id.clone();
@@ -129,50 +153,67 @@ pub async fn run_session<S: SessionHost, E: SessionEvents>(
         (token_ok, protocol_ok, configure)
     };
 
-    if !token_ok || !protocol_ok {
-        // Say why: a rejected miner is otherwise invisible from both sides —
-        // the coordinator drops the stream and the miner only sees EOF.
-        tracing::warn!(
-            miner = %miner_id,
-            token_ok,
-            protocol_ok,
-            capabilities_present = hello.capabilities.is_some(),
-            offered_protocol = ?hello.capabilities.as_ref().map(|c| c.protocol_version),
-            supported_protocols = ?COORDINATOR_PROTOCOL_VERSIONS,
-            "miner handshake rejected; dropping session"
-        );
-        // An authenticated solver on an unsupported version gets `Welcome` on
-        // the latest version, as the solver contract requires. The solver then
-        // sends `Fatal` and exits with code 64. A bad token gets nothing.
-        if token_ok {
-            let _ = tx
-                .send(Ok(coord(coord_msg::Msg::Welcome(Welcome {
-                    protocol_version: PROTOCOL_VERSION,
-                }))))
-                .await;
-        }
-        return;
+    if token_ok && protocol_ok {
+        return Some(Admitted {
+            miner_id,
+            caps,
+            configure,
+        });
     }
+    // Say why: a rejected miner is otherwise invisible from both sides —
+    // the coordinator drops the stream and the miner only sees EOF.
+    tracing::warn!(
+        miner = %miner_id,
+        token_ok,
+        protocol_ok,
+        capabilities_present = hello.capabilities.is_some(),
+        offered_protocol = ?hello.capabilities.as_ref().map(|c| c.protocol_version),
+        supported_protocols = ?COORDINATOR_PROTOCOL_VERSIONS,
+        "miner handshake rejected; dropping session"
+    );
+    // An authenticated solver on an unsupported version gets `Welcome` on
+    // the latest version, as the solver contract requires. The solver then
+    // sends `Fatal` and exits with code 64. A bad token gets nothing.
+    if token_ok {
+        let _ = tx
+            .send(Ok(coord(coord_msg::Msg::Welcome(Welcome {
+                protocol_version: PROTOCOL_VERSION,
+            }))))
+            .await;
+    }
+    None
+}
+
+/// The handshake: `Hello` -> `Welcome` -> `Configure` -> cached requirements
+/// (topology, target) -> optional `Calibrate`, then register the session's
+/// outbound channel.
+///
+/// Returns `None` when the session ends before the message loop. Nothing is
+/// registered on that path.
+async fn handshake<S: SessionHost, E: SessionEvents>(
+    inbound: &mut (impl tokio_stream::Stream<Item = Result<MinerMsg, Status>> + Unpin),
+    tx: &mpsc::Sender<Result<CoordMsg, Status>>,
+    state: &Mutex<S>,
+    events: &E,
+    cancel_timing: &Arc<CancelTiming>,
+) -> Option<SessionLink> {
+    let Admitted {
+        miner_id,
+        caps,
+        configure,
+    } = admit(inbound, tx, state).await?;
 
     events.joined(&miner_id, &caps).await;
 
     // 2. Welcome + Configure (+ Topology if cached)
-    if tx
-        .send(Ok(coord(coord_msg::Msg::Welcome(Welcome {
-            protocol_version: caps.protocol_version,
-        }))))
+    tx.send(Ok(coord(coord_msg::Msg::Welcome(Welcome {
+        protocol_version: caps.protocol_version,
+    }))))
+    .await
+    .ok()?;
+    tx.send(Ok(coord(coord_msg::Msg::Configure(configure))))
         .await
-        .is_err()
-    {
-        return;
-    }
-    if tx
-        .send(Ok(coord(coord_msg::Msg::Configure(configure))))
-        .await
-        .is_err()
-    {
-        return;
-    }
+        .ok()?;
     let topology_hash = {
         let st = state.lock().await;
         let mut topology_hash = Vec::new();
@@ -187,13 +228,9 @@ pub async fn run_session<S: SessionHost, E: SessionEvents>(
     // A solver that calibrates gets its `Calibrate` after the topology and
     // before any job. The events side holds back its jobs until it answers.
     if let Some(calibrate) = events.calibration(&miner_id, &caps, &topology_hash).await {
-        if tx
-            .send(Ok(coord(coord_msg::Msg::Calibrate(calibrate))))
+        tx.send(Ok(coord(coord_msg::Msg::Calibrate(calibrate))))
             .await
-            .is_err()
-        {
-            return;
-        }
+            .ok()?;
     }
 
     // Register this session's outbound channel so the supervisor can push an
@@ -204,117 +241,150 @@ pub async fn run_session<S: SessionHost, E: SessionEvents>(
         sessions.register_outbound(&miner_id, tx.clone());
         let _ = sessions
             .cancel_timings
-            .insert(miner_id.clone(), Arc::clone(&cancel_timing));
+            .insert(miner_id.clone(), Arc::clone(cancel_timing));
     }
 
-    let link = SessionLink {
-        miner_id: miner_id.clone(),
+    Some(SessionLink {
+        miner_id,
         tx: tx.clone(),
-    };
-    if events.settled(&link).await == Flow::End {
-        state
-            .lock()
-            .await
-            .sessions_mut()
-            .deregister_outbound(&miner_id);
-        return;
-    }
+    })
+}
 
-    // Declared before the dispatcher so the wakeup sender can be registered
-    // alongside it; see `wake_dispatcher`.
-    // Dispatcher task: the only writer of `Job`s for this session.
-    //
-    // Job sends must not happen on the read path. `tx.send().await` blocks once
-    // the outbound channel fills, and this loop is the only reader of the
-    // miner's `Result`s — so blocking here stops us consuming the results that
-    // would free the miner's credits, while the miner (symmetrically blocked
-    // writing those results) stops reading jobs. Both peers park permanently.
+/// Drop the session's outbound channel from the registry.
+async fn deregister<S: SessionHost>(state: &Mutex<S>, miner_id: &str) {
+    state
+        .lock()
+        .await
+        .sessions_mut()
+        .deregister_outbound(miner_id);
+}
+
+/// Start the dispatcher task and return the sender of credit grants to it.
+///
+/// The dispatcher is the only writer of `Job`s for this session. Job sends
+/// must not happen on the read path. `tx.send().await` blocks once the
+/// outbound channel fills, and the message loop is the only reader of the
+/// miner's `Result`s — so blocking there stops us consuming the results that
+/// would free the miner's credits, while the miner (symmetrically blocked
+/// writing those results) stops reading jobs. Both peers park permanently.
+///
+/// The wakeup sender is registered alongside the dispatcher; see
+/// `wake_dispatcher`.
+async fn spawn_dispatcher<S: SessionHost, E: SessionEvents>(
+    state: &Mutex<S>,
+    events: &Arc<E>,
+    link: &SessionLink,
+) -> mpsc::Sender<u32> {
     let (grants, mut grant_rx) = mpsc::channel::<u32>(GRANT_CHANNEL_DEPTH);
     state
         .lock()
         .await
         .sessions_mut()
-        .register_wakeup(&miner_id, grants.clone());
-    let _dispatcher = {
-        let events = Arc::clone(&events);
-        let tx = tx.clone();
-        let miner_id = miner_id.clone();
-        tokio::spawn(async move {
-            while let Some(credits) = grant_rx.recv().await {
-                if !dispatch_granted(events.as_ref(), &miner_id, credits, &tx).await {
-                    return;
-                }
+        .register_wakeup(&link.miner_id, grants.clone());
+    let events = Arc::clone(events);
+    let tx = link.tx.clone();
+    let miner_id = link.miner_id.clone();
+    drop(tokio::spawn(async move {
+        while let Some(credits) = grant_rx.recv().await {
+            if !dispatch_granted(events.as_ref(), &miner_id, credits, &tx).await {
+                return;
             }
-        })
-    };
+        }
+    }));
+    grants
+}
 
-    // 3. Message loop
-    loop {
-        let Some(Ok(msg)) = inbound.next().await else {
-            break;
-        };
-        let flow = match msg.msg {
-            Some(miner_msg::Msg::Ready(_)) => {
-                events.ready(&miner_id).await;
-                Flow::Continue
-            }
-            // The only source of dispatch credit. Routed through the dispatcher
-            // so a job send never blocks the read path.
-            Some(miner_msg::Msg::JobRequest(req)) => {
-                tracing::debug!(miner = %miner_id, credits = req.credits, "miner requested work");
-                if grants.send(req.credits).await.is_err() {
-                    Flow::End
-                } else {
-                    Flow::Continue
-                }
-            }
-            Some(miner_msg::Msg::Result(result)) => events.result(&link, result).await,
-            Some(miner_msg::Msg::Reject(rej)) => events.reject(&link, rej).await,
-            Some(miner_msg::Msg::Status(s)) => {
-                if let Some(latency) = cancel_timing.acknowledge(s.abandoned_generation) {
-                    log_cancel_acknowledged(&miner_id, s.abandoned_generation, &latency);
-                }
-                events.status(&miner_id, &s).await;
-                Flow::Continue
-            }
-            Some(miner_msg::Msg::Fatal(f)) => events.fatal(&link, &f).await,
-            // The handshake already consumed one Hello. A second one means the
-            // miner restarted its session without reconnecting.
-            Some(miner_msg::Msg::Hello(_)) => {
-                tracing::warn!(miner = %miner_id, "miner sent Hello mid-session; ignoring");
-                Flow::Continue
-            }
-            Some(miner_msg::Msg::Capabilities(caps)) => {
-                events.capabilities(&miner_id, &caps).await;
-                Flow::Continue
-            }
-            Some(miner_msg::Msg::LeaseDone(done)) => events.lease_done(&link, done).await,
-            Some(miner_msg::Msg::CalibrateDone(done)) => {
-                events.calibrate_done(&miner_id, &done).await;
-                Flow::Continue
-            }
-            // An empty `msg` is a message this build cannot name: either a
-            // field number the miner uses and this coordinator does not, or the
-            // reverse. Version skew between the two arrives here and nowhere
-            // else, so it must not be silent.
-            None => {
-                tracing::warn!(
-                    miner = %miner_id,
-                    "unrecognized message from miner; check the miner and coordinator protocol versions"
-                );
-                Flow::Continue
-            }
-        };
-        if flow == Flow::End || events.settled(&link).await == Flow::End {
+/// Message loop: hand each miner message to `events` until the stream ends, a
+/// handler ends the session, or `settled` does.
+async fn message_loop<E: SessionEvents>(
+    inbound: &mut (impl tokio_stream::Stream<Item = Result<MinerMsg, Status>> + Unpin),
+    link: &SessionLink,
+    grants: &mpsc::Sender<u32>,
+    events: &E,
+    cancel_timing: &CancelTiming,
+) {
+    while let Some(Ok(msg)) = inbound.next().await {
+        let flow = handle_message(msg, link, grants, events, cancel_timing).await;
+        if flow == Flow::End || events.settled(link).await == Flow::End {
             break;
         }
     }
+}
 
-    state
-        .lock()
-        .await
-        .sessions_mut()
-        .deregister_outbound(&miner_id);
+/// Route one miner message to its handler.
+async fn handle_message<E: SessionEvents>(
+    msg: MinerMsg,
+    link: &SessionLink,
+    grants: &mpsc::Sender<u32>,
+    events: &E,
+    cancel_timing: &CancelTiming,
+) -> Flow {
+    let miner_id = link.miner_id.as_str();
+    match msg.msg {
+        Some(miner_msg::Msg::Ready(_)) => {
+            events.ready(miner_id).await;
+            Flow::Continue
+        }
+        Some(miner_msg::Msg::JobRequest(req)) => {
+            on_job_request(miner_id, req.credits, grants).await
+        }
+        Some(miner_msg::Msg::Result(result)) => events.result(link, result).await,
+        Some(miner_msg::Msg::Reject(rej)) => events.reject(link, rej).await,
+        Some(miner_msg::Msg::Status(s)) => on_status(miner_id, &s, events, cancel_timing).await,
+        Some(miner_msg::Msg::Fatal(f)) => events.fatal(link, &f).await,
+        // The handshake already consumed one Hello. A second one means the
+        // miner restarted its session without reconnecting.
+        Some(miner_msg::Msg::Hello(_)) => {
+            tracing::warn!(miner = %miner_id, "miner sent Hello mid-session; ignoring");
+            Flow::Continue
+        }
+        Some(miner_msg::Msg::Capabilities(caps)) => {
+            events.capabilities(miner_id, &caps).await;
+            Flow::Continue
+        }
+        Some(miner_msg::Msg::LeaseDone(done)) => events.lease_done(link, done).await,
+        Some(miner_msg::Msg::CalibrateDone(done)) => {
+            events.calibrate_done(miner_id, &done).await;
+            Flow::Continue
+        }
+        None => on_unrecognized(miner_id),
+    }
+}
+
+/// The only source of dispatch credit. Routed through the dispatcher so a
+/// job send never blocks the read path.
+async fn on_job_request(miner_id: &str, credits: u32, grants: &mpsc::Sender<u32>) -> Flow {
+    tracing::debug!(miner = %miner_id, credits, "miner requested work");
+    if grants.send(credits).await.is_err() {
+        Flow::End
+    } else {
+        Flow::Continue
+    }
+}
+
+/// Close out a pending cancel the status acknowledges, then report it.
+async fn on_status<E: SessionEvents>(
+    miner_id: &str,
+    status: &quip_proto::v1::Status,
+    events: &E,
+    cancel_timing: &CancelTiming,
+) -> Flow {
+    if let Some(latency) = cancel_timing.acknowledge(status.abandoned_generation) {
+        log_cancel_acknowledged(miner_id, status.abandoned_generation, &latency);
+    }
+    events.status(miner_id, status).await;
+    Flow::Continue
+}
+
+/// An empty `msg` is a message this build cannot name: either a field number
+/// the miner uses and this coordinator does not, or the reverse. Version skew
+/// between the two arrives here and nowhere else, so it must not be silent.
+fn on_unrecognized(miner_id: &str) -> Flow {
+    tracing::warn!(
+        miner = %miner_id,
+        "unrecognized message from miner; check the miner and coordinator protocol versions"
+    );
+    Flow::Continue
 }
 
 /// Report how long one miner took to acknowledge a `Cancel`, split into the

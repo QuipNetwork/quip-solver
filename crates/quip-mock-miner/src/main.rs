@@ -409,15 +409,51 @@ fn handle_lease(job: Job, topo: Option<&Topology>, target: Option<&SetTarget>) -
     out
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the session loop dispatches coordinator messages and flushes replies"
-)]
-async fn run_session(
+enum LoopAction {
+    Continue,
+    Break,
+}
+
+struct SessionState<'a> {
+    miner_id: &'a str,
+    calibrate: Option<CalibrateMode>,
+    config: Option<SessionConfig>,
+    grace_ms: u64,
+    session_err: Option<ExitCode>,
+    session_topo: Option<SessionTopo>,
+    raw_topo: Option<Topology>,
+    session_target: Option<SetTarget>,
+    abandoned: u64,
+    calibrated: bool,
+}
+
+impl<'a> SessionState<'a> {
+    fn new(miner_id: &'a str, calibrate: Option<CalibrateMode>) -> Self {
+        Self {
+            miner_id,
+            calibrate,
+            config: None,
+            grace_ms: 5000,
+            session_err: None,
+            session_topo: None,
+            raw_topo: None,
+            session_target: None,
+            abandoned: 0,
+            calibrated: false,
+        }
+    }
+
+    fn idle_timeout(&self) -> Duration {
+        let secs = u64::from(self.config.as_ref().map_or(300, |c| c.idle_timeout_s));
+        Duration::from_secs(secs)
+    }
+}
+
+async fn connect_and_handshake(
     uri: &str,
     miner_id: &str,
     calibrate: Option<CalibrateMode>,
-) -> Result<(), ExitCode> {
+) -> Result<(mpsc::Sender<MinerMsg>, tonic::Streaming<CoordMsg>), ExitCode> {
     // Resolve token before any network I/O so a missing QUIP_SESSION_TOKEN
     // always maps to exit 77 (never InternalFatal from a connect failure).
     let hello = build_hello(miner_id, mock_capabilities(calibrate)).map_err(ExitCode::from)?;
@@ -443,115 +479,182 @@ async fn run_session(
         .await
         .map_err(|_| ExitCode::InternalFatal)?;
 
-    let mut inbound = client
+    let inbound = client
         .session(ReceiverStream::new(rx))
         .await
         .map_err(|_| ExitCode::InternalFatal)?
         .into_inner();
+    Ok((tx, inbound))
+}
 
-    let mut config: Option<SessionConfig> = None;
-    let mut grace_ms: u64 = 5000;
-    let mut session_err: Option<ExitCode> = None;
-    let mut session_topo: Option<SessionTopo> = None;
-    let mut raw_topo: Option<Topology> = None;
-    let mut session_target: Option<SetTarget> = None;
-    let mut abandoned: u64 = 0;
-    let mut calibrated = false;
+async fn on_welcome(
+    w: &quip_proto::v1::Welcome,
+    tx: &mpsc::Sender<MinerMsg>,
+    state: &mut SessionState<'_>,
+) -> LoopAction {
+    if let Err(e) = check_welcome(w) {
+        let reason = e.to_string();
+        let code = ExitCode::from(e);
+        let _ = tx.send(fatal_msg(code, reason)).await;
+        state.session_err = Some(code);
+        return LoopAction::Break;
+    }
+    LoopAction::Continue
+}
+
+async fn on_configure(
+    c: &quip_proto::v1::Configure,
+    tx: &mpsc::Sender<MinerMsg>,
+    state: &mut SessionState<'_>,
+) -> Result<LoopAction, ExitCode> {
+    let session = SessionConfig::from_configure(state.miner_id.into(), c);
+    // Ready grants nothing. The first JobRequest opens the pipeline, as the
+    // miner SDK does.
+    let credits = session.queue_depth;
+    state.config = Some(session);
+    tx.send(miner(miner_msg::Msg::Ready(Ready {})))
+        .await
+        .map_err(|_| ExitCode::InternalFatal)?;
+    tx.send(miner(miner_msg::Msg::JobRequest(JobRequest { credits })))
+        .await
+        .map_err(|_| ExitCode::InternalFatal)?;
+    Ok(LoopAction::Continue)
+}
+
+async fn on_job(
+    job: Job,
+    tx: &mpsc::Sender<MinerMsg>,
+    state: &mut SessionState<'_>,
+) -> Result<LoopAction, ExitCode> {
+    // The solver contract sends `Calibrate` before the first job to a solver
+    // that lists the feature. A job first is a coordinator bug, and this mock
+    // exists to catch it.
+    if state.calibrate.is_some() && !state.calibrated {
+        let _ = tx
+            .send(fatal_msg(ExitCode::InternalFatal, "Job before Calibrate"))
+            .await;
+        state.session_err = Some(ExitCode::InternalFatal);
+        return Ok(LoopAction::Break);
+    }
+    let replies = if job.kind == JobKind::IsingGenerate as i32 {
+        handle_lease(job, state.raw_topo.as_ref(), state.session_target.as_ref())
+    } else {
+        handle_job(job, state.session_topo.as_ref())
+    };
+    for reply in replies {
+        tx.send(reply).await.map_err(|_| ExitCode::InternalFatal)?;
+    }
+    Ok(LoopAction::Continue)
+}
+
+async fn on_cancel(
+    c: &quip_proto::v1::Cancel,
+    tx: &mpsc::Sender<MinerMsg>,
+    state: &mut SessionState<'_>,
+) -> Result<LoopAction, ExitCode> {
+    // No jobs buffered in this mock. Acknowledge via Status with the new
+    // watermark, as the miner SDK does.
+    state.abandoned = state.abandoned.max(c.max_generation);
+    tx.send(status_msg(state.miner_id, state.abandoned))
+        .await
+        .map_err(|_| ExitCode::InternalFatal)?;
+    Ok(LoopAction::Continue)
+}
+
+async fn on_ping(
+    tx: &mpsc::Sender<MinerMsg>,
+    state: &SessionState<'_>,
+) -> Result<LoopAction, ExitCode> {
+    tx.send(status_msg(state.miner_id, state.abandoned))
+        .await
+        .map_err(|_| ExitCode::InternalFatal)?;
+    Ok(LoopAction::Continue)
+}
+
+async fn on_get_capabilities(
+    tx: &mpsc::Sender<MinerMsg>,
+    state: &SessionState<'_>,
+) -> Result<LoopAction, ExitCode> {
+    // Answer with the same permissive envelope --capabilities prints.
+    tx.send(miner(miner_msg::Msg::Capabilities(mock_capabilities(
+        state.calibrate,
+    ))))
+    .await
+    .map_err(|_| ExitCode::InternalFatal)?;
+    Ok(LoopAction::Continue)
+}
+
+fn on_shutdown(s: quip_proto::v1::Shutdown, state: &mut SessionState<'_>) -> LoopAction {
+    state.grace_ms = if s.grace_ms == 0 {
+        5000
+    } else {
+        u64::from(s.grace_ms)
+    };
+    LoopAction::Break
+}
+
+async fn on_calibrate(
+    tx: &mpsc::Sender<MinerMsg>,
+    state: &mut SessionState<'_>,
+) -> Result<LoopAction, ExitCode> {
+    state.calibrated = true;
+    if let Some(reply) = state.calibrate.and_then(calibrate_reply) {
+        tx.send(reply).await.map_err(|_| ExitCode::InternalFatal)?;
+    }
+    Ok(LoopAction::Continue)
+}
+
+async fn dispatch_coord_msg(
+    msg: Option<coord_msg::Msg>,
+    tx: &mpsc::Sender<MinerMsg>,
+    state: &mut SessionState<'_>,
+) -> Result<LoopAction, ExitCode> {
+    match msg {
+        Some(coord_msg::Msg::Welcome(w)) => Ok(on_welcome(&w, tx, state).await),
+        Some(coord_msg::Msg::Configure(c)) => on_configure(&c, tx, state).await,
+        Some(coord_msg::Msg::Topology(t)) => {
+            state.session_topo = Some(SessionTopo::from_proto(&t));
+            state.raw_topo = Some(t);
+            Ok(LoopAction::Continue)
+        }
+        Some(coord_msg::Msg::Job(job)) => on_job(job, tx, state).await,
+        Some(coord_msg::Msg::Cancel(c)) => on_cancel(&c, tx, state).await,
+        Some(coord_msg::Msg::Ping(_)) => on_ping(tx, state).await,
+        Some(coord_msg::Msg::GetCapabilities(_)) => on_get_capabilities(tx, state).await,
+        Some(coord_msg::Msg::Shutdown(s)) => Ok(on_shutdown(s, state)),
+        Some(coord_msg::Msg::SetTarget(target)) => {
+            state.session_target = Some(target);
+            Ok(LoopAction::Continue)
+        }
+        Some(coord_msg::Msg::Calibrate(_)) => on_calibrate(tx, state).await,
+        None => Ok(LoopAction::Continue),
+    }
+}
+
+async fn run_session(
+    uri: &str,
+    miner_id: &str,
+    calibrate: Option<CalibrateMode>,
+) -> Result<(), ExitCode> {
+    let (tx, mut inbound) = connect_and_handshake(uri, miner_id, calibrate).await?;
+    let mut state = SessionState::new(miner_id, calibrate);
+
     loop {
-        let idle = u64::from(config.as_ref().map_or(300, |c| c.idle_timeout_s));
-        let next = tokio::time::timeout(Duration::from_secs(idle), inbound.message()).await;
+        let next = tokio::time::timeout(state.idle_timeout(), inbound.message()).await;
         let cm: CoordMsg = match next {
             // idle timeout with no job, or coordinator closed the stream -> clean exit
             Err(_) | Ok(Ok(None)) => break,
             Ok(Ok(Some(cm))) => cm,
             Ok(Err(_)) => return Err(ExitCode::InternalFatal),
         };
-        match cm.msg {
-            Some(coord_msg::Msg::Welcome(w)) => {
-                if let Err(e) = check_welcome(&w) {
-                    let reason = e.to_string();
-                    let code = ExitCode::from(e);
-                    let _ = tx.send(fatal_msg(code, reason)).await;
-                    session_err = Some(code);
-                    break;
-                }
-            }
-            Some(coord_msg::Msg::Configure(c)) => {
-                let session = SessionConfig::from_configure(miner_id.into(), &c);
-                // Ready grants nothing. The first JobRequest opens the
-                // pipeline, as the miner SDK does.
-                let credits = session.queue_depth;
-                config = Some(session);
-                tx.send(miner(miner_msg::Msg::Ready(Ready {})))
-                    .await
-                    .map_err(|_| ExitCode::InternalFatal)?;
-                tx.send(miner(miner_msg::Msg::JobRequest(JobRequest { credits })))
-                    .await
-                    .map_err(|_| ExitCode::InternalFatal)?;
-            }
-            Some(coord_msg::Msg::Topology(t)) => {
-                session_topo = Some(SessionTopo::from_proto(&t));
-                raw_topo = Some(t);
-            }
-            Some(coord_msg::Msg::Job(job)) => {
-                // The solver contract sends `Calibrate` before the first job
-                // to a solver that lists the feature. A job first is a
-                // coordinator bug, and this mock exists to catch it.
-                if calibrate.is_some() && !calibrated {
-                    let _ = tx
-                        .send(fatal_msg(ExitCode::InternalFatal, "Job before Calibrate"))
-                        .await;
-                    session_err = Some(ExitCode::InternalFatal);
-                    break;
-                }
-                let replies = if job.kind == JobKind::IsingGenerate as i32 {
-                    handle_lease(job, raw_topo.as_ref(), session_target.as_ref())
-                } else {
-                    handle_job(job, session_topo.as_ref())
-                };
-                for reply in replies {
-                    tx.send(reply).await.map_err(|_| ExitCode::InternalFatal)?;
-                }
-            }
-            Some(coord_msg::Msg::Cancel(c)) => {
-                // No jobs buffered in this mock. Acknowledge via Status with
-                // the new watermark, as the miner SDK does.
-                abandoned = abandoned.max(c.max_generation);
-                tx.send(status_msg(miner_id, abandoned))
-                    .await
-                    .map_err(|_| ExitCode::InternalFatal)?;
-            }
-            Some(coord_msg::Msg::Ping(_)) => {
-                tx.send(status_msg(miner_id, abandoned))
-                    .await
-                    .map_err(|_| ExitCode::InternalFatal)?;
-            }
-            // Answer with the same permissive envelope --capabilities prints.
-            Some(coord_msg::Msg::GetCapabilities(_)) => {
-                tx.send(miner(miner_msg::Msg::Capabilities(mock_capabilities(
-                    calibrate,
-                ))))
-                .await
-                .map_err(|_| ExitCode::InternalFatal)?;
-            }
-            Some(coord_msg::Msg::Shutdown(s)) => {
-                grace_ms = if s.grace_ms == 0 {
-                    5000
-                } else {
-                    u64::from(s.grace_ms)
-                };
-                break;
-            }
-            Some(coord_msg::Msg::SetTarget(target)) => session_target = Some(target),
-            Some(coord_msg::Msg::Calibrate(_)) => {
-                calibrated = true;
-                if let Some(reply) = calibrate.and_then(calibrate_reply) {
-                    tx.send(reply).await.map_err(|_| ExitCode::InternalFatal)?;
-                }
-            }
-            None => {}
+        if matches!(
+            dispatch_coord_msg(cm.msg, &tx, &mut state).await?,
+            LoopAction::Break
+        ) {
+            break;
         }
     }
+
     // Signal end-of-outbound so tonic flushes every buffered reply, then drain
     // inbound until the coordinator closes its side. Without this the process
     // (and its runtime) can tear down before queued Results reach the socket.
@@ -562,8 +665,8 @@ async fn run_session(
         while inbound.message().await?.is_some() {}
         Ok::<(), tonic::Status>(())
     };
-    let _ = tokio::time::timeout(Duration::from_millis(grace_ms), drain).await;
-    match session_err {
+    let _ = tokio::time::timeout(Duration::from_millis(state.grace_ms), drain).await;
+    match state.session_err {
         Some(code) => Err(code),
         None => Ok(()),
     }
