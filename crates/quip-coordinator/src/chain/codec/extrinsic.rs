@@ -5,6 +5,7 @@ use quip_transaction_crypto::{account_id_from_public, HybridPair, HybridTxSignat
 use sp_core::crypto::SecretStringError;
 use sp_core::Pair as _;
 use sp_crypto_hashing::blake2_256;
+use std::sync::OnceLock;
 
 use crate::chain::codec::keystore::{decode_keystore, seed_from_hex, PASSPHRASE_ENV};
 
@@ -269,6 +270,17 @@ const DEV_ACCOUNT_URIS: [&str; 13] = [
     "//Ferdie//stash",
 ];
 
+fn dev_account_bytes() -> &'static [[u8; 32]] {
+    static DEV_ACCOUNTS: OnceLock<Vec<[u8; 32]>> = OnceLock::new();
+    DEV_ACCOUNTS.get_or_init(|| {
+        DEV_ACCOUNT_URIS
+            .iter()
+            .filter_map(|uri| HybridPair::from_string(uri, None).ok())
+            .map(|dev| signer_account_bytes(&dev))
+            .collect()
+    })
+}
+
 /// Whether this signer is a public dev key that anyone can reproduce.
 ///
 /// True when `signer_key` is a secret URI built on the public `DEV_PHRASE`
@@ -289,9 +301,7 @@ pub fn is_public_dev_signer(signer_key: &str, pair: &HybridPair) -> bool {
         }
     }
     let account = signer_account_bytes(pair);
-    DEV_ACCOUNT_URIS.iter().any(|uri| {
-        HybridPair::from_string(uri, None).is_ok_and(|dev| signer_account_bytes(&dev) == account)
-    })
+    dev_account_bytes().contains(&account)
 }
 
 /// The 32-byte `AccountId32` this pair signs and pays with.
@@ -322,29 +332,58 @@ pub fn miner_identity_bytes(pair: &HybridPair) -> [u8; 32] {
     account_identity_bytes(AsRef::<[u8; 32]>::as_ref(&account))
 }
 
+/// Substrate `StorageValue` key or storage-map prefix: `twox128(pallet) ++ twox128(item)`.
+pub(in crate::chain) fn storage_value_key(pallet: &[u8], item: &[u8]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(32);
+    key.extend_from_slice(&twox128(pallet));
+    key.extend_from_slice(&twox128(item));
+    key
+}
+
+/// Substrate `Blake2_128Concat` storage-map key:
+/// `twox128(pallet) ++ twox128(item) ++ blake2_128(raw_key) ++ raw_key`.
+pub(in crate::chain) fn blake2_128_concat_map_key(
+    pallet: &[u8],
+    item: &[u8],
+    raw_key: &[u8],
+) -> Vec<u8> {
+    let mut key = Vec::with_capacity(32 + 16 + raw_key.len());
+    key.extend_from_slice(&twox128(pallet));
+    key.extend_from_slice(&twox128(item));
+    key.extend_from_slice(&blake2_128(raw_key));
+    key.extend_from_slice(raw_key);
+    key
+}
+
+/// Substrate double `Blake2_128Concat` storage-map key:
+/// `twox128(pallet) ++ twox128(item) ++ blake2_128(k1) ++ k1 ++ blake2_128(k2) ++ k2`.
+pub(in crate::chain) fn blake2_128_concat_double_map_key(
+    pallet: &[u8],
+    item: &[u8],
+    raw_key1: &[u8],
+    raw_key2: &[u8],
+) -> Vec<u8> {
+    let mut key = Vec::with_capacity(32 + 16 + raw_key1.len() + 16 + raw_key2.len());
+    key.extend_from_slice(&twox128(pallet));
+    key.extend_from_slice(&twox128(item));
+    key.extend_from_slice(&blake2_128(raw_key1));
+    key.extend_from_slice(raw_key1);
+    key.extend_from_slice(&blake2_128(raw_key2));
+    key.extend_from_slice(raw_key2);
+    key
+}
+
 /// Substrate storage key for `QuantumComputeMempool.JobOrders(order_id)`.
 #[must_use]
 pub fn job_orders_storage_key(order_id: u64) -> Vec<u8> {
-    let mut key = Vec::with_capacity(16 + 16 + 16 + 8);
-    key.extend_from_slice(&twox128(b"QuantumComputeMempool"));
-    key.extend_from_slice(&twox128(b"JobOrders"));
-    // Blake2_128Concat(u64)
-    let encoded_id = order_id.encode();
-    key.extend_from_slice(&blake2_128(&encoded_id));
-    key.extend_from_slice(&encoded_id);
-    key
+    blake2_128_concat_map_key(b"QuantumComputeMempool", b"JobOrders", &order_id.encode())
 }
 
 /// `QuantumComputeMempool::Solvers[account]` — the account's solver
 /// registration. `submit_solution` rejects any account without one.
 #[must_use]
 pub fn solvers_storage_key(account: &[u8; 32]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(16 + 16 + 16 + 32);
-    key.extend_from_slice(&twox128(b"QuantumComputeMempool"));
-    key.extend_from_slice(&twox128(b"Solvers"));
-    key.extend_from_slice(&blake2_128(account));
-    key.extend_from_slice(account);
-    key
+    blake2_128_concat_map_key(b"QuantumComputeMempool", b"Solvers", account)
 }
 
 /// `QuantumComputeMempool::OrderSolutions[order_id][account]` — the account's
@@ -352,53 +391,38 @@ pub fn solvers_storage_key(account: &[u8; 32]) -> Vec<u8> {
 /// `Blake2_128Concat`.
 #[must_use]
 pub fn order_solutions_storage_key(order_id: u64, account: &[u8; 32]) -> Vec<u8> {
-    let encoded_id = order_id.encode();
-    let mut key = Vec::with_capacity(16 + 16 + 16 + 8 + 16 + 32);
-    key.extend_from_slice(&twox128(b"QuantumComputeMempool"));
-    key.extend_from_slice(&twox128(b"OrderSolutions"));
-    key.extend_from_slice(&blake2_128(&encoded_id));
-    key.extend_from_slice(&encoded_id);
-    key.extend_from_slice(&blake2_128(account));
-    key.extend_from_slice(account);
-    key
-}
-
-/// `QuantumPow` `Blake2_128Concat` storage-map key for any 32-byte map key.
-/// Both `H256` and `AccountId32` encode as their raw 32 bytes, with no length
-/// prefix.
-fn quantum_pow_map_key(item: &[u8], map_key: &[u8; 32]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(16 + 16 + 16 + 32);
-    key.extend_from_slice(&twox128(b"QuantumPow"));
-    key.extend_from_slice(&twox128(item));
-    key.extend_from_slice(&blake2_128(map_key));
-    key.extend_from_slice(map_key);
-    key
+    blake2_128_concat_double_map_key(
+        b"QuantumComputeMempool",
+        b"OrderSolutions",
+        &order_id.encode(),
+        account,
+    )
 }
 
 /// `QuantumPow::Miners[account]` — presence proves the account registered and
 /// its deposit is reserved. `submit_proof` rejects any other account.
 #[must_use]
 pub fn miners_storage_key(account: &[u8; 32]) -> Vec<u8> {
-    quantum_pow_map_key(b"Miners", account)
+    blake2_128_concat_map_key(b"QuantumPow", b"Miners", account)
 }
 
 /// `QuantumPow::Difficulties[topology_hash]` — base (un-decayed) `DifficultyConfig`.
 #[must_use]
 pub fn difficulties_storage_key(topology_hash: &[u8; 32]) -> Vec<u8> {
-    quantum_pow_map_key(b"Difficulties", topology_hash)
+    blake2_128_concat_map_key(b"QuantumPow", b"Difficulties", topology_hash)
 }
 
 /// `QuantumPow::TopologyEnergyBand[topology_hash]` — the root-set band a
 /// family topology's difficulty runs on.
 #[must_use]
 pub fn topology_energy_band_storage_key(topology_hash: &[u8; 32]) -> Vec<u8> {
-    quantum_pow_map_key(b"TopologyEnergyBand", topology_hash)
+    blake2_128_concat_map_key(b"QuantumPow", b"TopologyEnergyBand", topology_hash)
 }
 
 /// `QuantumPow::TopologyCurveC[topology_hash]` — per-topology c-triple override.
 #[must_use]
 pub fn topology_curve_c_storage_key(topology_hash: &[u8; 32]) -> Vec<u8> {
-    quantum_pow_map_key(b"TopologyCurveC", topology_hash)
+    blake2_128_concat_map_key(b"QuantumPow", b"TopologyCurveC", topology_hash)
 }
 
 /// `QuantumPow::TargetProofBlocksOverride` — the council-set round-length
@@ -406,30 +430,21 @@ pub fn topology_curve_c_storage_key(topology_hash: &[u8; 32]) -> Vec<u8> {
 /// holds nothing.
 #[must_use]
 pub fn target_proof_blocks_override_storage_key() -> Vec<u8> {
-    let mut key = Vec::with_capacity(32);
-    key.extend_from_slice(&twox128(b"QuantumPow"));
-    key.extend_from_slice(&twox128(b"TargetProofBlocksOverride"));
-    key
+    storage_value_key(b"QuantumPow", b"TargetProofBlocksOverride")
 }
 
 /// `QuantumPow::LastProofBlock` — plain `StorageValue` (block number of the last
 /// winning proof).
 #[must_use]
 pub fn last_proof_block_storage_key() -> Vec<u8> {
-    let mut key = Vec::with_capacity(32);
-    key.extend_from_slice(&twox128(b"QuantumPow"));
-    key.extend_from_slice(&twox128(b"LastProofBlock"));
-    key
+    storage_value_key(b"QuantumPow", b"LastProofBlock")
 }
 
 /// `QuantumPow::LastProofBlockHash` — plain `StorageValue` (hash of the last
 /// winning block, written one block after the win).
 #[must_use]
 pub fn last_proof_block_hash_storage_key() -> Vec<u8> {
-    let mut key = Vec::with_capacity(32);
-    key.extend_from_slice(&twox128(b"QuantumPow"));
-    key.extend_from_slice(&twox128(b"LastProofBlockHash"));
-    key
+    storage_value_key(b"QuantumPow", b"LastProofBlockHash")
 }
 
 /// Substrate storage key for the `QuantumPow.DefaultTopology` storage value.
@@ -438,48 +453,32 @@ pub fn last_proof_block_hash_storage_key() -> Vec<u8> {
 /// hashes concatenated.
 #[must_use]
 pub fn default_topology_storage_key() -> Vec<u8> {
-    let mut key = Vec::with_capacity(32);
-    key.extend_from_slice(&twox128(b"QuantumPow"));
-    key.extend_from_slice(&twox128(b"DefaultTopology"));
-    key
+    storage_value_key(b"QuantumPow", b"DefaultTopology")
 }
 
 /// Prefix of the `QuantumPow.MineableTopologies` map. Each key continues with
 /// `blake2_128(hash) ++ hash`.
 #[must_use]
 pub fn mineable_topologies_prefix() -> Vec<u8> {
-    let mut key = Vec::with_capacity(32);
-    key.extend_from_slice(&twox128(b"QuantumPow"));
-    key.extend_from_slice(&twox128(b"MineableTopologies"));
-    key
+    storage_value_key(b"QuantumPow", b"MineableTopologies")
 }
 
 /// `QuantumPow.RegisteredTopologies[hash]`, a `Blake2_128Concat` map.
 #[must_use]
 pub fn registered_topologies_storage_key(hash: &[u8; 32]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(16 + 16 + 16 + 32);
-    key.extend_from_slice(&twox128(b"QuantumPow"));
-    key.extend_from_slice(&twox128(b"RegisteredTopologies"));
-    key.extend_from_slice(&blake2_128(hash));
-    key.extend_from_slice(hash);
-    key
+    blake2_128_concat_map_key(b"QuantumPow", b"RegisteredTopologies", hash)
 }
 
 /// `Foundation.Members`, the sorted member accounts.
 #[must_use]
 pub fn foundation_members_storage_key() -> Vec<u8> {
-    let mut key = Vec::with_capacity(32);
-    key.extend_from_slice(&twox128(b"Foundation"));
-    key.extend_from_slice(&twox128(b"Members"));
-    key
+    storage_value_key(b"Foundation", b"Members")
 }
 
 /// `Foundation.Voting[proposal_hash]`, an `Identity` map.
 #[must_use]
 pub fn foundation_voting_storage_key(proposal_hash: &[u8; 32]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(32 + 32);
-    key.extend_from_slice(&twox128(b"Foundation"));
-    key.extend_from_slice(&twox128(b"Voting"));
+    let mut key = storage_value_key(b"Foundation", b"Voting");
     key.extend_from_slice(proposal_hash);
     key
 }
@@ -490,24 +489,13 @@ pub fn foundation_voting_storage_key(proposal_hash: &[u8; 32]) -> Vec<u8> {
 /// this runtime. The value begins with the winning account.
 #[must_use]
 pub fn qblocks_storage_key(block_number: u32) -> Vec<u8> {
-    let mut key = Vec::with_capacity(16 + 16 + 16 + 4);
-    key.extend_from_slice(&twox128(b"QuantumPow"));
-    key.extend_from_slice(&twox128(b"QBlocks"));
-    let encoded = block_number.encode();
-    key.extend_from_slice(&blake2_128(&encoded));
-    key.extend_from_slice(&encoded);
-    key
+    blake2_128_concat_map_key(b"QuantumPow", b"QBlocks", &block_number.encode())
 }
 
 /// `MinerRegistry::NodeDescriptors[account]` — presence proves the descriptor.
 #[must_use]
 pub fn node_descriptors_storage_key(account: &[u8; 32]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(16 + 16 + 16 + 32);
-    key.extend_from_slice(&twox128(b"MinerRegistry"));
-    key.extend_from_slice(&twox128(b"NodeDescriptors"));
-    key.extend_from_slice(&blake2_128(account));
-    key.extend_from_slice(account);
-    key
+    blake2_128_concat_map_key(b"MinerRegistry", b"NodeDescriptors", account)
 }
 
 /// `MinerRegistry::ParticipantsByQBlock[qblock_id][account]`.
@@ -516,15 +504,12 @@ pub fn node_descriptors_storage_key(account: &[u8; 32]) -> Vec<u8> {
 /// k1 ++ blake2_128(k2) ++ k2`. Presence proves participation.
 #[must_use]
 pub fn participants_by_qblock_storage_key(qblock_id: u64, account: &[u8; 32]) -> Vec<u8> {
-    let encoded_id = qblock_id.encode();
-    let mut key = Vec::with_capacity(16 + 16 + 16 + 8 + 16 + 32);
-    key.extend_from_slice(&twox128(b"MinerRegistry"));
-    key.extend_from_slice(&twox128(b"ParticipantsByQBlock"));
-    key.extend_from_slice(&blake2_128(&encoded_id));
-    key.extend_from_slice(&encoded_id);
-    key.extend_from_slice(&blake2_128(account));
-    key.extend_from_slice(account);
-    key
+    blake2_128_concat_double_map_key(
+        b"MinerRegistry",
+        b"ParticipantsByQBlock",
+        &qblock_id.encode(),
+        account,
+    )
 }
 
 /// Substrate `Twox128` of `data`: two `XxHash64` digests, seeds 0 and 1,
@@ -544,28 +529,9 @@ pub fn twox128(data: &[u8]) -> [u8; 16] {
 }
 
 /// Substrate `Blake2_128` of `data`.
-///
-/// # Panics
-/// Panics only if the blake2 crate rejects a 16-byte digest, which it does not.
 #[must_use]
 pub fn blake2_128(data: &[u8]) -> [u8; 16] {
-    use blake2::digest::{Update, VariableOutput};
-    use blake2::Blake2bVar;
-    #[expect(
-        clippy::expect_used,
-        reason = "Blake2bVar::new(16) is infallible for a fixed 16-byte digest"
-    )]
-    let mut hasher = Blake2bVar::new(16).expect("16-byte blake2b");
-    hasher.update(data);
-    let mut out = [0u8; 16];
-    #[expect(
-        clippy::expect_used,
-        reason = "finalize into a 16-byte buffer matching the hasher size"
-    )]
-    {
-        hasher.finalize_variable(&mut out).expect("finalize");
-    }
-    out
+    sp_crypto_hashing::blake2_128(data)
 }
 
 /// Hash of a submitted extrinsic, as the node reports it in a block body.
@@ -588,9 +554,14 @@ mod tests {
 
     use sp_core::{H256, U256};
 
+    fn alice_pair() -> &'static HybridPair {
+        static ALICE: OnceLock<HybridPair> = OnceLock::new();
+        ALICE.get_or_init(|| HybridPair::from_string("//Alice", None).expect("alice"))
+    }
+
     #[test]
     fn hybrid_extrinsic_has_signed_v4_prefix_and_compact_len() {
-        let pair = HybridPair::from_string("//Alice", None).expect("alice");
+        let pair = alice_pair();
         let proof = QuantumProof {
             topology_hash: H256::repeat_byte(1),
             nonce: U256::from(42u64),
@@ -606,7 +577,7 @@ mod tests {
             transaction_version: 1,
             tip: 0,
         };
-        let ext = build_hybrid_signed_extrinsic(&pair, &call, &ctx);
+        let ext = build_hybrid_signed_extrinsic(pair, &call, &ctx);
         // Compact length for a large body uses multi-byte encoding; body
         // still starts with 0x84 after the compact prefix.
         assert!(ext.len() > 100, "extrinsic too short: {}", ext.len());
@@ -624,10 +595,10 @@ mod tests {
 
     #[test]
     fn hybrid_sign_is_deterministic_for_same_payload() {
-        let pair = HybridPair::from_string("//Alice", None).expect("alice");
+        let pair = alice_pair();
         let msg = b"test-payload-for-hybrid-sign";
-        let a = HybridTxSignature::sign(&pair, msg);
-        let b = HybridTxSignature::sign(&pair, msg);
+        let a = HybridTxSignature::sign(pair, msg);
+        let b = HybridTxSignature::sign(pair, msg);
         assert_eq!(a.encode(), b.encode());
         // The envelope SCALE-encodes as the pinned suite's public key followed
         // by its fixed-size signature buffer.
@@ -643,9 +614,9 @@ mod tests {
 
     #[test]
     fn the_signing_account_is_never_the_miner_identity() {
-        let pair = HybridPair::from_string("//Alice", None).expect("alice");
-        let account = signer_account_bytes(&pair);
-        let identity = miner_identity_bytes(&pair);
+        let pair = alice_pair();
+        let account = signer_account_bytes(pair);
+        let identity = miner_identity_bytes(pair);
         // The identity is a hash *of* the account, so the two addresses can
         // never coincide. Paying fees from one while funding the other is the
         // shape of the bug this asserts against.
@@ -661,12 +632,12 @@ mod tests {
     /// the SCALE encoding rather than against the raw account bytes.
     #[test]
     fn the_miner_identity_mirrors_the_pallet_account_to_bytes() {
-        let pair = HybridPair::from_string("//Alice", None).expect("alice");
+        let pair = alice_pair();
         let account_id = account_id_from_public(&pair.public());
 
         // The pallet expression, spelled out.
         let pallet_account_to_bytes = blake2_256(&account_id.encode());
-        assert_eq!(miner_identity_bytes(&pair), pallet_account_to_bytes);
+        assert_eq!(miner_identity_bytes(pair), pallet_account_to_bytes);
 
         // The two agree only because AccountId32 SCALE-encodes as its 32 raw
         // bytes with no length prefix. Pin that, so a codec change surfaces
@@ -681,8 +652,8 @@ mod tests {
     /// one alone invalidates every proof. Cross-check them over the identity.
     #[test]
     fn both_derive_nonce_implementations_agree_over_the_identity() {
-        let pair = HybridPair::from_string("//Alice", None).expect("alice");
-        let identity = miner_identity_bytes(&pair);
+        let pair = alice_pair();
+        let identity = miner_identity_bytes(pair);
         let head = [0x33u8; 32];
         let salt = [0x44u8; 32];
 
@@ -693,7 +664,7 @@ mod tests {
         // The account is not an accepted substitute for the identity anywhere
         // on this path.
         let from_account =
-            ising_generators::random::derive_nonce(head, signer_account_bytes(&pair), salt);
+            ising_generators::random::derive_nonce(head, signer_account_bytes(pair), salt);
         assert_ne!(coordinator, from_account);
     }
 
@@ -750,7 +721,7 @@ mod tests {
     fn bare_dev_phrase_derives_a_pair() {
         let pair = load_hybrid_pair(sp_core::crypto::DEV_PHRASE).expect("bare phrase derives");
         // The root account differs from //Alice; only assert it is not that.
-        let alice = load_hybrid_pair("//Alice").expect("dev URI derives");
+        let alice = alice_pair();
         assert_ne!(pair.public().encode(), alice.public().encode());
     }
 
@@ -867,10 +838,17 @@ mod tests {
 
     #[test]
     fn a_private_key_is_not_a_dev_key() {
-        let (_, phrase, _) = HybridPair::generate_with_phrase(None);
+        // Fixed deterministic valid BIP39 test phrase (not DEV_PHRASE).
+        const TEST_PHRASE: &str =
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let prefixed = hex_encode(&[0x5a; 32]);
         let bare = prefixed.trim_start_matches("0x").to_string();
-        for key in [phrase.clone(), format!("{phrase}//miner"), prefixed, bare] {
+        for key in [
+            TEST_PHRASE.to_string(),
+            format!("{TEST_PHRASE}//miner"),
+            prefixed,
+            bare,
+        ] {
             let pair = load_hybrid_pair(&key).expect("private key loads");
             assert!(!is_public_dev_signer(&key, &pair));
         }

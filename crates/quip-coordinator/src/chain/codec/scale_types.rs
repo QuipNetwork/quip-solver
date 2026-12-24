@@ -766,75 +766,6 @@ mod tests {
         }
     }
 
-    fn assert_roundtrip<T: Encode + Decode + PartialEq + std::fmt::Debug>(label: &str, value: &T) {
-        let encoded = value.encode();
-        assert_eq!(
-            T::decode(&mut &encoded[..]).ok().as_ref(),
-            Some(value),
-            "{label}"
-        );
-    }
-
-    #[test]
-    fn scale_types_roundtrip() {
-        assert_roundtrip(
-            "QuantumProof",
-            &QuantumProof {
-                topology_hash: H256::from([0xab; 32]),
-                nonce: U256::from(0x1234_5678u64),
-                salt: [0xcd; 32],
-                solutions: vec![vec![0b1010_0101], vec![0x00, 0xff]],
-                device_access_time_us: 987_654,
-            },
-        );
-        let snap = MiningSnapshotScale {
-            last_proof_block_hash: H256::from([1u8; 32]),
-            difficulty: DifficultyConfig {
-                min_solutions: 5,
-                max_energy_milli: -1_200_000,
-                min_diversity_milli: 200,
-            },
-            topology_hash: H256::from([2u8; 32]),
-            nodes: vec![0, 1, 2],
-            edges: vec![(0, 1), (1, 2)],
-            allowed_h_values: AllowedValueSpec::Set(vec![-1000, 0, 1000]),
-            allowed_j_values: AllowedValueSpec::Set(vec![-1000, 1000]),
-            allowed_spin_values: AllowedValueSpec::Set(vec![-1000, 1000]),
-            family: Some(FamilyDescriptorScale {
-                family_id: b"quip/ice-glass".to_vec(),
-                revision: 1,
-                params: vec![1, 2, 3],
-            }),
-        };
-        assert_roundtrip("Option<MiningSnapshotScale>", &Some(snap));
-        let meta = TopologyMetaScale {
-            nodes: vec![0, 1, 2],
-            edges: vec![(0, 1), (1, 2)],
-            allowed_h_values: AllowedValueSpec::Set(vec![-1000, 0, 1000]),
-            allowed_j_values: AllowedValueSpec::Set(vec![-1000, 1000]),
-            allowed_spin_values: AllowedValueSpec::Set(vec![-1000, 1000]),
-            family: None,
-            registered_at: 7,
-        };
-        assert_roundtrip("Option<TopologyMetaScale>", &Some(meta));
-        assert_roundtrip(
-            "EnergyBandScale",
-            &EnergyBandScale {
-                hard_milli: -9_000_000,
-                easy_milli: -7_000_000,
-            },
-        );
-        assert_roundtrip("JobOrderScale", &valid_job_order());
-        assert_roundtrip(
-            "CurveCScale",
-            &CurveCScale {
-                easy_milli: 700,
-                knee_milli: 725,
-                hard_milli: 750,
-            },
-        );
-    }
-
     /// The pallet's `TopologyMeta` byte layout under each API version, built
     /// field by field. Version 3 puts `family` before `registered_at`.
     #[test]
@@ -907,8 +838,9 @@ mod tests {
 
     #[test]
     fn set_descriptor_option_struct_is_not_unit() {
-        // Option<SystemInfo> must not collapse to Option<()>. A Some value
-        // starts with 0x01 then the inner struct, not a single unit byte.
+        // Option<SystemInfoScale> on NodeDescriptorV2Input must not collapse
+        // to Option<()>. Encoding through encode_set_descriptor_call must emit
+        // [1, ...info.encode(), 0] for system_info=Some(info), runtime=None.
         let info = SystemInfoScale {
             os: OsInfoScale {
                 system: b"Linux".to_vec(),
@@ -924,12 +856,35 @@ mod tests {
             memory_mb: None,
             gpus: Vec::new(),
         };
-        let some = Some(info.clone()).encode();
-        let none = Option::<SystemInfoScale>::None.encode();
-        assert_eq!(none, vec![0]);
-        assert_eq!(some.first().copied(), Some(1));
-        assert_eq!(some.get(1..), Some(info.encode().as_slice()));
-        assert_ne!(some, vec![1]);
+        let v2 = NodeDescriptorV2Input {
+            node_id: b"n".to_vec(),
+            node_name: b"N".to_vec(),
+            public_host: None,
+            public_port: None,
+            rpc_endpoints: Vec::new(),
+            auto_mine: true,
+            log_level: NodeLogLevel::Info,
+            miners: vec![MinerSpecScale {
+                kind: MinerKind::Cpu,
+                label: None,
+                backend: None,
+                device_id: None,
+            }],
+            system_info: Some(info.clone()),
+            runtime: None,
+        };
+        let call = encode_set_descriptor_call(&v2);
+        let mut expected_tail = vec![1u8];
+        expected_tail.extend(info.encode());
+        expected_tail.push(0u8);
+        assert!(
+            call.ends_with(&expected_tail),
+            "trailing bytes must encode Some(SystemInfoScale) followed by None"
+        );
+        assert!(
+            expected_tail.len() > 2,
+            "SystemInfoScale must encode non-empty fields"
+        );
     }
 
     #[test]

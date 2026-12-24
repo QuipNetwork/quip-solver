@@ -235,17 +235,19 @@ pub(crate) fn parse_spec_version(rv: &Value) -> Result<u32, ChainError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chain::client::jsonrpsee::{
-        JsonrpseeTransport, RPC_CONNECT_TIMEOUT, RPC_REQUEST_TIMEOUT,
-    };
+    use crate::chain::client::jsonrpsee::JsonrpseeTransport;
     use crate::chain::client::transport::RpcTransport;
+    use std::sync::Arc;
 
     #[test]
     fn parse_spec_version_reads_the_number_and_rejects_absence() {
         let rv = serde_json::json!({ "specName": "quip-runtime", "specVersion": 118 });
         assert_eq!(parse_spec_version(&rv).map_err(|e| e.to_string()), Ok(118));
         let missing = serde_json::json!({ "specName": "quip-runtime" });
-        assert!(parse_spec_version(&missing).is_err());
+        assert!(matches!(
+            parse_spec_version(&missing),
+            Err(ChainError::Decode(_))
+        ));
     }
 
     use crate::chain::ChainError;
@@ -279,34 +281,37 @@ mod tests {
         format!("{addr}")
     }
 
+    /// Short timeout injected into [`JsonrpseeTransport`] for blackhole tests.
+    const TEST_RPC_TIMEOUT: Duration = Duration::from_millis(200);
+
     /// Upper bound for a single-endpoint blackhole: connect budget plus slack
     /// for scheduler jitter on a loaded CI host. Must stay well under the
     /// test's outer timeout so a hang fails the test, not the harness.
     fn single_endpoint_budget() -> Duration {
-        RPC_CONNECT_TIMEOUT
+        TEST_RPC_TIMEOUT
             .saturating_mul(2)
-            .saturating_add(Duration::from_secs(5))
+            .saturating_add(Duration::from_secs(2))
     }
 
     /// Upper bound when the first endpoint blackholes and the second refuses:
     /// one connect timeout plus a refused connect, with CI slack.
     fn failover_budget() -> Duration {
-        RPC_CONNECT_TIMEOUT
+        TEST_RPC_TIMEOUT
             .saturating_mul(3)
-            .saturating_add(RPC_REQUEST_TIMEOUT)
-            .saturating_add(Duration::from_secs(5))
+            .saturating_add(Duration::from_secs(2))
     }
 
     #[tokio::test]
     async fn http_blackhole_endpoint_errors_within_request_budget() {
         let addr = spawn_blackhole_listener().await;
         let url = format!("http://{addr}");
+        let transport = JsonrpseeTransport::with_timeouts(TEST_RPC_TIMEOUT, TEST_RPC_TIMEOUT);
         // HTTP has no separate connect timeout; request_timeout covers the hang.
-        let budget = RPC_REQUEST_TIMEOUT.saturating_add(Duration::from_secs(10));
+        let budget = single_endpoint_budget();
         let started = Instant::now();
         let outcome = tokio::time::timeout(
             budget,
-            JsonrpseeTransport::default().request(&url, "system_health", JsonValue::Array(vec![])),
+            transport.request(&url, "system_health", JsonValue::Array(vec![])),
         )
         .await;
         assert!(outcome.is_ok(), "http blackhole call hung past {budget:?}");
@@ -328,28 +333,29 @@ mod tests {
     /// `rpc_call` whose primary blackholes must fail over to the next
     /// validator. `rpc_call` fails over on any error, so the failover path
     /// alone cannot show that the blackhole error classifies as
-    /// `Unavailable`. Both calls wait out one real `RPC_CONNECT_TIMEOUT`, so
-    /// they run concurrently to pay for that wait once.
+    /// `Unavailable`. Both calls wait out one connect timeout, so they run
+    /// concurrently to pay for that wait once.
     #[tokio::test]
     async fn ws_blackhole_errors_within_connect_budget_and_rpc_call_fails_over_past_it() {
         let addr = spawn_blackhole_listener().await;
         let url = format!("ws://{addr}");
+        let transport = JsonrpseeTransport::with_timeouts(TEST_RPC_TIMEOUT, TEST_RPC_TIMEOUT);
         // Primary accepts and stays silent. Secondary refuses immediately so
         // the call ends after one connect timeout plus a fast connection error.
-        let client = RealChainClient::new(
+        let client = RealChainClient::with_transport(
             vec![url.clone(), "ws://127.0.0.1:1".to_string()],
             "//Alice".to_string(),
             MinerKind::Cpu,
+            Arc::new(JsonrpseeTransport::with_timeouts(
+                TEST_RPC_TIMEOUT,
+                TEST_RPC_TIMEOUT,
+            )),
         );
         let single = async {
             let started = Instant::now();
             let outcome = tokio::time::timeout(
                 single_endpoint_budget(),
-                JsonrpseeTransport::default().request(
-                    &url,
-                    "system_health",
-                    JsonValue::Array(vec![]),
-                ),
+                transport.request(&url, "system_health", JsonValue::Array(vec![])),
             )
             .await;
             (outcome, started.elapsed())
@@ -401,8 +407,8 @@ mod tests {
         // And it must have waited long enough that the connect timeout fired
         // (not instant success / skip). A refused-only pair would be near 0.
         assert!(
-            failover_elapsed >= RPC_CONNECT_TIMEOUT,
-            "expected at least one connect timeout ({RPC_CONNECT_TIMEOUT:?}), got {failover_elapsed:?}"
+            failover_elapsed >= TEST_RPC_TIMEOUT,
+            "expected at least one connect timeout ({TEST_RPC_TIMEOUT:?}), got {failover_elapsed:?}"
         );
     }
 }

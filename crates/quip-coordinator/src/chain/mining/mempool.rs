@@ -5,7 +5,7 @@
 
 use crate::chain::client::storage::parse_block_number;
 use crate::chain::client::RealChainClient;
-use crate::chain::codec::extrinsic::{job_orders_storage_key, twox128};
+use crate::chain::codec::extrinsic::{job_orders_storage_key, storage_value_key};
 use crate::chain::codec::scale_types::{JobOrderScale, OrderStatus, OrderTiming};
 use crate::chain::ChainError;
 use crate::types::hex::{hex_decode, hex_encode};
@@ -14,6 +14,7 @@ use parity_scale_codec::Decode;
 use serde_json::Value;
 
 /// Length of the two `twox128` hashes that name a storage map.
+#[cfg(test)]
 const MAP_PREFIX_LEN: usize = 32;
 /// Length of the `Blake2_128` hash that `Blake2_128Concat` puts before the key.
 const BLAKE_HASH_LEN: usize = 16;
@@ -30,10 +31,7 @@ fn solvers_prefix() -> Vec<u8> {
 }
 
 fn map_prefix(item: &[u8]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(MAP_PREFIX_LEN);
-    key.extend_from_slice(&twox128(b"QuantumComputeMempool"));
-    key.extend_from_slice(&twox128(item));
-    key
+    storage_value_key(b"QuantumComputeMempool", item)
 }
 
 /// Recover the order id from a `Blake2_128Concat` map key under `prefix`.
@@ -75,20 +73,15 @@ pub(in crate::chain) const ORDER_PAGE_SIZE: u32 = 200;
 
 impl RealChainClient {
     async fn head_hash_hex(&self) -> Result<String, ChainError> {
-        let head = self
-            .rpc_call("chain_getBlockHash", Value::Array(vec![]))
-            .await?;
-        let head_hex = head
-            .as_str()
-            .ok_or_else(|| ChainError::Decode("chain_getBlockHash not a string".into()))?;
-        let head_bytes = hex_decode(head_hex).map_err(ChainError::Decode)?;
+        let head_hex = self.head_hex().await?;
+        let head_bytes = hex_decode(&head_hex).map_err(ChainError::Decode)?;
         if head_bytes.len() != 32 {
             return Err(ChainError::Decode(format!(
                 "head hash is {} bytes, expected 32",
                 head_bytes.len()
             )));
         }
-        Ok(head_hex.to_string())
+        Ok(head_hex)
     }
 
     /// Every key under `prefix` at `head_hex`.
@@ -407,9 +400,12 @@ mod fetch_tests {
         }
 
         fn alice_account() -> [u8; 32] {
-            signer_account_bytes(
-                &HybridPair::from_string("//Alice", None).expect("public dev account"),
-            )
+            static ALICE: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+            *ALICE.get_or_init(|| {
+                signer_account_bytes(
+                    &HybridPair::from_string("//Alice", None).expect("public dev account"),
+                )
+            })
         }
 
         fn registration(account: [u8; 32], solver_type: SolverType) -> Value {

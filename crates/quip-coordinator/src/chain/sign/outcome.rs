@@ -87,18 +87,16 @@ impl RealChainClient {
     ) -> (String, bool) {
         // Only a proof competes with other miners, so only a proof can lose a
         // race. Every other call fails on its own merits.
-        if let Confirmation::ProofWin { account } = confirmation {
-            return match self.qblock_winner_at(block_hex).await {
-                Ok(winner) => explain_proof_failure(account, winner),
-                Err(e) => (
-                    format!("dispatch failed and the qblock winner could not be read: {e}"),
-                    false,
-                ),
-            };
-        }
         let text = match confirmation {
-            // Handled above.
-            Confirmation::ProofWin { .. } => unreachable!(),
+            Confirmation::ProofWin { account } => {
+                return match self.qblock_winner_at(block_hex).await {
+                    Ok(winner) => explain_proof_failure(account, winner),
+                    Err(e) => (
+                        format!("dispatch failed and the qblock winner could not be read: {e}"),
+                        false,
+                    ),
+                };
+            }
             Confirmation::MinerRegistered { .. } => {
                 "dispatch failed and QuantumPow.Miners still has no entry for this account; \
                  the deposit may be unaffordable"

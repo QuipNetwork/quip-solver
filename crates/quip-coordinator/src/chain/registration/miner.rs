@@ -13,7 +13,6 @@ use crate::chain::sign::submit::{
 };
 use crate::chain::ChainError;
 use crate::types::miner::SolverType;
-use serde_json::Value;
 
 impl RealChainClient {
     /// Read the account's mempool solver type, reusing a successful registration read.
@@ -49,13 +48,8 @@ impl RealChainClient {
         &self,
         account: &[u8; 32],
     ) -> Result<bool, ChainError> {
-        let head = self
-            .rpc_call("chain_getBlockHash", Value::Array(vec![]))
-            .await?;
-        let at = head
-            .as_str()
-            .ok_or_else(|| ChainError::Decode("chain_getBlockHash not a string".into()))?;
-        self.storage_value_present(&miners_storage_key(account), at)
+        let at = self.head_hex().await?;
+        self.storage_value_present(&miners_storage_key(account), &at)
             .await
     }
 
@@ -69,14 +63,7 @@ impl RealChainClient {
         let (outcome, _) = self
             .submit_signed_call(&call, Confirmation::MinerRegistered { account })
             .await?;
-        match outcome {
-            SignedCallOutcome::Success { .. } => Ok(RegistrationOutcome::Registered),
-            SignedCallOutcome::DispatchFailed { error, .. }
-            | SignedCallOutcome::Invalid { message: error } => {
-                classify_registration(Some(&error)).ok_or(ChainError::Submit(error))
-            }
-            SignedCallOutcome::Dropped { message } => Err(ChainError::Submit(message)),
-        }
+        registration_outcome(outcome)
     }
 
     /// Register the signing account as a mempool solver; see `ChainClient::ensure_solver_registered`.
@@ -86,13 +73,8 @@ impl RealChainClient {
         self.clear_registered_solver()?;
         let account = signer_account_bytes(&self.pair()?);
         let want = SolverType::from(self.participate_kind);
-        let head = self
-            .rpc_call("chain_getBlockHash", Value::Array(vec![]))
-            .await?;
-        let at = head
-            .as_str()
-            .ok_or_else(|| ChainError::Decode("chain_getBlockHash not a string".into()))?;
-        if let Some(registered) = self.registered_solver_type(account, at).await? {
+        let at = self.head_hex().await?;
+        if let Some(registered) = self.registered_solver_type(account, &at).await? {
             if registered == want {
                 return Ok(RegistrationOutcome::AlreadyRegistered);
             }

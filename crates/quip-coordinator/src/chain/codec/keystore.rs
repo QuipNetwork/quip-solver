@@ -36,7 +36,7 @@ const NO_PASSPHRASE: &str = "keystore is encrypted; set QUIP_KEYSTORE_PASSPHRASE
 const BAD_TAG: &str = "cannot decrypt keystore: wrong passphrase or damaged file";
 
 /// Argon2id costs: memory in KiB, passes, and lanes.
-struct KdfCost {
+pub(crate) struct KdfCost {
     m_kib: u32,
     t: u32,
     p: u32,
@@ -52,9 +52,17 @@ const MAX_COST: KdfCost = KdfCost {
 };
 
 /// The costs of a new encrypted keystore: 64 MiB, 3 passes, 1 lane.
-const DEFAULT_COST: KdfCost = KdfCost {
+pub(crate) const DEFAULT_COST: KdfCost = KdfCost {
     m_kib: 65_536,
     t: 3,
+    p: 1,
+};
+
+/// Low Argon2id costs for fast encrypted-keystore tests.
+#[cfg(test)]
+pub(crate) const CHEAP: KdfCost = KdfCost {
+    m_kib: 64,
+    t: 1,
     p: 1,
 };
 
@@ -67,9 +75,19 @@ const DEFAULT_COST: KdfCost = KdfCost {
 /// Returns an error when the passphrase is empty, when the system randomness
 /// source fails, or when the key derivation fails.
 pub fn encode_keystore(seed: &[u8; 32], passphrase: Option<&str>) -> Result<String, String> {
+    encode_keystore_with_cost(seed, passphrase, &DEFAULT_COST)
+}
+
+/// Encode `seed` as keystore file text using explicit Argon2id `cost` when
+/// `passphrase` is `Some`.
+pub(crate) fn encode_keystore_with_cost(
+    seed: &[u8; 32],
+    passphrase: Option<&str>,
+    cost: &KdfCost,
+) -> Result<String, String> {
     match passphrase {
         None => Ok(format!("{{\"master_seed_hex\":\"{}\"}}\n", hex_lower(seed))),
-        Some(passphrase) => encrypt_seed(seed, passphrase, &DEFAULT_COST),
+        Some(passphrase) => encrypt_seed(seed, passphrase, cost),
     }
 }
 
@@ -293,13 +311,6 @@ mod tests {
     const HEX: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
     const BAD_TAG: &str = "cannot decrypt keystore: wrong passphrase or damaged file";
 
-    /// Low Argon2 costs, so the encrypted tests run fast.
-    const CHEAP: KdfCost = KdfCost {
-        m_kib: 64,
-        t: 1,
-        p: 1,
-    };
-
     fn encode_cheap(passphrase: &str) -> String {
         encrypt_seed(&SEED, passphrase, &CHEAP).expect("cheap encryption succeeds")
     }
@@ -372,7 +383,25 @@ mod tests {
 
     #[test]
     fn an_empty_passphrase_is_refused_at_encode() {
-        assert!(encode_keystore(&SEED, Some("")).is_err());
+        assert_eq!(
+            encode_keystore(&SEED, Some("")).unwrap_err(),
+            "the keystore passphrase is empty"
+        );
+    }
+
+    #[test]
+    fn default_kdf_cost_is_valid_and_within_limits() {
+        check_cost(&DEFAULT_COST).expect("DEFAULT_COST must stay within MAX_COST");
+        let params = Params::new(
+            DEFAULT_COST.m_kib,
+            DEFAULT_COST.t,
+            DEFAULT_COST.p,
+            Some(KEY_LEN),
+        )
+        .expect("DEFAULT_COST must build valid Argon2id Params");
+        assert_eq!(params.m_cost(), DEFAULT_COST.m_kib);
+        assert_eq!(params.t_cost(), DEFAULT_COST.t);
+        assert_eq!(params.p_cost(), DEFAULT_COST.p);
     }
 
     #[test]

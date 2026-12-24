@@ -117,24 +117,19 @@ impl RealChainClient {
     pub async fn fetch_default_topology(
         &self,
     ) -> Result<Option<([u8; 32], TopologyMetaScale)>, ChainError> {
-        let head = self
-            .rpc_call("chain_getBlockHash", Value::Array(vec![]))
-            .await?;
-        let at = head
-            .as_str()
-            .ok_or_else(|| ChainError::Decode("chain_getBlockHash not a string".into()))?;
-        let Some(hash) = self.snapshot_topology_hash(None, at).await? else {
+        let at = self.head_hex().await?;
+        let Some(hash) = self.snapshot_topology_hash(None, &at).await? else {
             return Ok(None);
         };
         let runtime_version = self
             .rpc_call(
                 "state_getRuntimeVersion",
-                Value::Array(vec![Value::String(at.to_owned())]),
+                Value::Array(vec![Value::String(at.clone())]),
             )
             .await?;
         let api_version = quantum_pow_api_version(&runtime_version)?;
         let metadata = self
-            .topology_meta(hash, at, api_version)
+            .topology_meta(hash, &at, api_version)
             .await?
             .ok_or_else(|| {
                 ChainError::Decode(format!(
@@ -202,13 +197,8 @@ impl RealChainClient {
         if let Some(h) = at {
             return Ok(h);
         }
-        let head = self
-            .rpc_call("chain_getBlockHash", Value::Array(vec![]))
-            .await?;
-        let hex = head
-            .as_str()
-            .ok_or_else(|| ChainError::Decode("chain_getBlockHash not a string".into()))?;
-        let bytes = hex_decode(hex).map_err(ChainError::Decode)?;
+        let hex = self.head_hex().await?;
+        let bytes = hex_decode(&hex).map_err(ChainError::Decode)?;
         <[u8; 32]>::try_from(bytes.as_slice())
             .map_err(|_| ChainError::Decode(format!("block hash len {}", bytes.len())))
     }
@@ -278,13 +268,7 @@ impl RealChainClient {
 
     /// Read the latest qblock id; see `ChainClient::fetch_latest_qblock_id`.
     pub(in crate::chain) async fn read_latest_qblock_id(&self) -> Result<Option<u64>, ChainError> {
-        let head = self
-            .rpc_call("chain_getBlockHash", Value::Array(vec![]))
-            .await?;
-        let block_hash = head
-            .as_str()
-            .ok_or_else(|| ChainError::Decode("chain_getBlockHash not a string".into()))
-            .and_then(|hex| hex_decode(hex).map_err(ChainError::Decode))?;
+        let at = self.head_hex().await?;
 
         // `QuantumPowApi_latest_qblock_id()` takes no args → empty SCALE params.
         let result = self
@@ -293,7 +277,7 @@ impl RealChainClient {
                 Value::Array(vec![
                     Value::String("QuantumPowApi_latest_qblock_id".into()),
                     Value::String(hex_encode(&[])),
-                    Value::String(hex_encode(&block_hash)),
+                    Value::String(at),
                 ]),
             )
             .await?;
@@ -310,14 +294,10 @@ impl RealChainClient {
         &self,
         account: [u8; 32],
     ) -> Result<Option<MinerInfo>, ChainError> {
-        let head = self
-            .rpc_call("chain_getBlockHash", Value::Array(vec![]))
+        let at = self.head_hex().await?;
+        let scale: Option<MinerInfoScale> = self
+            .read_storage(&miners_storage_key(&account), &at)
             .await?;
-        let at = head
-            .as_str()
-            .ok_or_else(|| ChainError::Decode("chain_getBlockHash not a string".into()))?;
-        let scale: Option<MinerInfoScale> =
-            self.read_storage(&miners_storage_key(&account), at).await?;
         Ok(scale.map(|s| MinerInfo {
             registered_at: u64::from(s.registered_at),
             deposit: s.deposit,
@@ -332,13 +312,7 @@ impl RealChainClient {
         &self,
         topology_hash: [u8; 32],
     ) -> Result<Option<DecayParams>, ChainError> {
-        let head = self
-            .rpc_call("chain_getBlockHash", Value::Array(vec![]))
-            .await?;
-        let at = head
-            .as_str()
-            .ok_or_else(|| ChainError::Decode("chain_getBlockHash not a string".into()))?
-            .to_string();
+        let at = self.head_hex().await?;
 
         // Base (un-decayed) difficulty; unset topology → chain genesis default.
         let base: Option<DifficultyConfig> = self

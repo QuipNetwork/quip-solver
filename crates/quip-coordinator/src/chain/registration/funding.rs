@@ -189,7 +189,7 @@ fn classify_status(status: u16, detail: &str) -> Result<(), FaucetError> {
 #[async_trait]
 impl Faucet for HttpFaucet {
     async fn request(&self, dest: [u8; 32], amount: u128) -> Result<(), FaucetError> {
-        let dest_hex = format!("0x{}", hex_lower(&dest));
+        let dest_hex = hex_encode(&dest);
         let url = format!("{}/request", self.base_url);
         let resp = self
             .client
@@ -205,15 +205,6 @@ impl Faucet for HttpFaucet {
         let detail = resp.text().await.unwrap_or_default();
         classify_status(status, &detail)
     }
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(s, "{b:02x}");
-    }
-    s
 }
 
 /// Next backoff gap, doubling from `current` up to [`BACKOFF_MAX`].
@@ -422,20 +413,11 @@ use serde_json::Value;
 impl BalanceSource for RealChainClient {
     async fn free_balance(&self, account: [u8; 32]) -> Result<u128, String> {
         let key = crate::chain::registration::account::system_account_storage_key(&account);
-        let head = self
-            .rpc_call("chain_getBlockHash", Value::Array(vec![]))
-            .await
-            .map_err(|e| e.to_string())?;
-        let at = head
-            .as_str()
-            .ok_or_else(|| "chain_getBlockHash did not return a string".to_string())?;
+        let at = self.head_hex().await.map_err(|e| e.to_string())?;
         let raw = self
             .rpc_call(
                 "state_getStorage",
-                Value::Array(vec![
-                    Value::String(hex_encode(&key)),
-                    Value::String(at.to_string()),
-                ]),
+                Value::Array(vec![Value::String(hex_encode(&key)), Value::String(at)]),
             )
             .await
             .map_err(|e| e.to_string())?;
@@ -738,8 +720,8 @@ mod tests {
 
     #[test]
     fn status_classification_matches_the_v0_2_contract() {
-        assert!(classify_status(200, "").is_ok());
-        assert!(classify_status(204, "").is_ok());
+        classify_status(200, "").expect("200 is ok");
+        classify_status(204, "").expect("204 is ok");
         // 400 is the only permanent rejection; everything else is worth a retry.
         assert!(matches!(
             classify_status(400, "bad dest"),
@@ -759,8 +741,8 @@ mod tests {
 
     #[test]
     fn dest_is_lowercase_hex() {
-        assert_eq!(hex_lower(&[0x0a, 0xff]), "0aff");
-        assert_eq!(hex_lower(&[0u8; 32]).len(), 64);
+        assert_eq!(hex_encode(&[0x0a, 0xff]), "0x0aff");
+        assert_eq!(hex_encode(&[0u8; 32]).len(), 66);
     }
 
     #[test]

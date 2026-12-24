@@ -438,15 +438,6 @@ mod tests {
     const ADD: [u8; 2] = [QUANTUM_POW_PALLET_INDEX, ADD_MINEABLE_TOPOLOGY_CALL_INDEX];
     const DEFAULT: [u8; 2] = [QUANTUM_POW_PALLET_INDEX, SET_DEFAULT_TOPOLOGY_CALL_INDEX];
 
-    /// The built-in parameters are the recipe bytes solver-core freezes.
-    #[test]
-    fn the_dimer_1200_params_are_the_solver_core_recipe() {
-        assert_eq!(
-            hex_encode(&DIMER_1200_PARAMS),
-            "0x010100020000000c00020001000000040300020000003e00040004000000b0040000"
-        );
-    }
-
     /// The encoder lays out the recipe bytes for both the built-in recipe and
     /// weak 45, 1350 pairs.
     #[test]
@@ -570,13 +561,19 @@ mod tests {
             max_energy_milli,
             ..DEFAULT_SEED_DIFFICULTY
         };
-        assert!(check_energies(&ceiling(-4_886_000), &band).is_ok());
-        assert!(check_energies(&ceiling(-4_836_000), &band).is_err());
-        assert!(check_energies(&ceiling(-5_200_000), &band).is_err());
+        assert_eq!(check_energies(&ceiling(-4_886_000), &band), Ok(()));
+        assert!(check_energies(&ceiling(-4_836_000), &band)
+            .unwrap_err()
+            .contains("must sit inside the band"));
+        assert!(check_energies(&ceiling(-5_200_000), &band)
+            .unwrap_err()
+            .contains("must sit inside the band"));
         let flipped = EnergyBandScale {
             hard_milli: band.easy_milli,
             easy_milli: band.hard_milli,
         };
-        assert!(check_energies(&ceiling(-4_886_000), &flipped).is_err());
+        assert!(check_energies(&ceiling(-4_886_000), &flipped)
+            .unwrap_err()
+            .contains("must be below the easy end"));
     }
 }

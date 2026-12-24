@@ -116,11 +116,6 @@ pub fn classify_registration(error: Option<&str>) -> Option<RegistrationOutcome>
 pub fn classify_receipt(error: Option<&str>) -> SubmitAction {
     const RETRY: [&str; 2] = ["InsufficientEnergy", "ProofLimitReached"];
     const STALE: [&str; 3] = ["InvalidNonce", "TopologyNotRegistered", "InvalidTopology"];
-    const FATAL: [&str; 3] = [
-        "InsufficientSolutions",
-        "InsufficientDiversity",
-        "MinerNotRegistered",
-    ];
     let Some(e) = error else {
         return SubmitAction::Success;
     };
@@ -130,9 +125,8 @@ pub fn classify_receipt(error: Option<&str>) -> SubmitAction {
     if STALE.iter().any(|s| e.contains(s)) {
         return SubmitAction::StopRoundStale;
     }
-    if FATAL.iter().any(|s| e.contains(s)) {
-        return SubmitAction::StopFatal;
-    }
+    // Known fatal errors (InsufficientSolutions, InsufficientDiversity,
+    // MinerNotRegistered) and unknown errors both fail loud.
     SubmitAction::StopFatal
 }
 
