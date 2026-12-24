@@ -68,30 +68,60 @@ pub(super) async fn stage_mempool_orders<W: WorkSource + ?Sized>(
             return false;
         }
     };
-    let open_set: HashSet<u64> = open.iter().copied().collect();
-    let free = {
-        let mut st = state.lock().await;
-        retain_open(&mut st, &open_set);
-        if st.router.ready_miner_count() == 0 {
-            return false;
-        }
-        let _ = admit_waiting(&mut st, now_unix_ms());
-        open_slots(&st)
+    let Some(free) = eligible_miners(state, &open).await else {
+        return false;
     };
     if free == 0 {
         return true;
     }
-    let solvers = match work.solver_accounts().await {
-        Ok(accounts) => accounts,
-        Err(error) => {
-            tracing::debug!(error = %error, "feeder: mempool order read failed");
-            return false;
-        }
+    let mut queue = match fetch_new_orders(work, state, &open).await {
+        Ok(Some(queue)) => queue,
+        Ok(None) => return true,
+        Err(()) => return false,
     };
+    let assigned = queue.len();
+    let Ok(staged) = assign_orders(work, state, &mut queue, free).await else {
+        return false;
+    };
+    if assigned > free {
+        tracing::info!(
+            assigned,
+            free,
+            staged,
+            "feeder: more assigned mempool orders than free capacity"
+        );
+    }
+    true
+}
+
+/// Reconcile open orders, place waiting orders, and return free capacity on
+/// non-calibrating ready miners (`None` when no ready miner is connected).
+async fn eligible_miners(state: &Arc<Mutex<CoordinatorState>>, open: &[u64]) -> Option<usize> {
+    let open_set: HashSet<u64> = open.iter().copied().collect();
+    let mut st = state.lock().await;
+    retain_open(&mut st, &open_set);
+    if st.router.ready_miner_count() == 0 {
+        return None;
+    }
+    let _ = admit_waiting(&mut st, now_unix_ms());
+    Some(open_slots(&st))
+}
+
+/// Read solver accounts and build the ranked queue of new open orders assigned
+/// to this coordinator. Returns `Ok(None)` when this coordinator is not
+/// registered as a solver, and `Err(())` when the chain read fails.
+async fn fetch_new_orders<W: WorkSource + ?Sized>(
+    work: &W,
+    state: &Arc<Mutex<CoordinatorState>>,
+    open: &[u64],
+) -> Result<Option<VecDeque<(usize, u64)>>, ()> {
+    let solvers = work.solver_accounts().await.map_err(|error| {
+        tracing::debug!(error = %error, "feeder: mempool order read failed");
+    })?;
     let me = work.solver_account();
     if !solvers.iter().any(|account| account == &me) {
         tracing::debug!("feeder: this coordinator is not a registered mempool solver");
-        return true;
+        return Ok(None);
     }
     let skip: HashSet<u64> = {
         let st = state.lock().await;
@@ -102,28 +132,35 @@ pub(super) async fn stage_mempool_orders<W: WorkSource + ?Sized>(
             .copied()
             .collect()
     };
-    let mut queue = assigned_queue(&open, &skip, &me, &SortedSolvers::new(&solvers));
-    let assigned = queue.len();
+    Ok(Some(assigned_queue(
+        open,
+        &skip,
+        &me,
+        &SortedSolvers::new(&solvers),
+    )))
+}
+
+/// Read order bodies in batches up to `free` capacity and [`MEMPOOL_READS_PER_PASS`],
+/// staging each order onto an eligible miner.
+async fn assign_orders<W: WorkSource + ?Sized>(
+    work: &W,
+    state: &Arc<Mutex<CoordinatorState>>,
+    queue: &mut VecDeque<(usize, u64)>,
+    free: usize,
+) -> Result<usize, ()> {
     let mut staged = 0usize;
     let mut reads = 0usize;
     while staged < free && reads < MEMPOOL_READS_PER_PASS && !queue.is_empty() {
         let room = free.saturating_sub(staged);
         let budget = MEMPOOL_READS_PER_PASS.saturating_sub(reads);
         let count = room.min(budget).min(queue.len());
-        let mut batch = Vec::with_capacity(count);
-        for _ in 0..count {
-            if let Some((_, id)) = queue.pop_front() {
-                batch.push(id);
-            }
-        }
+        let batch: Vec<u64> = (0..count)
+            .filter_map(|_| queue.pop_front().map(|(_, id)| id))
+            .collect();
         reads = reads.saturating_add(batch.len());
-        let orders = match work.mempool_orders_by_id(&batch).await {
-            Ok(orders) => orders,
-            Err(error) => {
-                tracing::debug!(error = %error, "feeder: mempool order read failed");
-                return false;
-            }
-        };
+        let orders = work.mempool_orders_by_id(&batch).await.map_err(|error| {
+            tracing::debug!(error = %error, "feeder: mempool order read failed");
+        })?;
         let mut st = state.lock().await;
         for (id, order) in orders {
             if admit_order(&mut st, id, order) {
@@ -131,15 +168,7 @@ pub(super) async fn stage_mempool_orders<W: WorkSource + ?Sized>(
             }
         }
     }
-    if assigned > free {
-        tracing::info!(
-            assigned,
-            free,
-            staged,
-            "feeder: more assigned mempool orders than free capacity"
-        );
-    }
-    true
+    Ok(staged)
 }
 
 /// Drop decisions for orders that are no longer open. A capability change
@@ -333,7 +362,24 @@ fn consider(
         let _ = state.mempool_seen.insert(id);
         return Decision::Decided;
     };
-    let Some(job) = job_order_to_job(&order) else {
+    let Some(job) = build_order_job(state, id, &order) else {
+        return Decision::Decided;
+    };
+    if is_unfit_for_all_miners(state, id, &job) {
+        return Decision::Decided;
+    }
+    let Some(miner) = miner_with_room(state, &job) else {
+        return record_no_room(state, id, order, store_wait);
+    };
+    if !state.router.stage_on(&miner, job) {
+        return Decision::NoRoom;
+    }
+    record_staged(state, id, &order, &miner);
+    Decision::Staged
+}
+
+fn build_order_job(state: &mut CoordinatorState, id: u64, order: &JobOrder) -> Option<Job> {
+    let Some(job) = job_order_to_job(order) else {
         let _ = state.mempool_seen.insert(id);
         tracing::warn!(
             order = %crate::types::hex::hex_encode(&order.order_id),
@@ -341,46 +387,54 @@ fn consider(
             edges = order.edges.len(),
             "feeder: mempool order's node list cannot index its own edges; skipping it"
         );
-        return Decision::Decided;
+        return None;
     };
-    let reasons = state.router.ineligible_reasons(&job);
-    if reasons.len() == state.router.miner_ids().len() {
-        let _ = state.mempool_seen.insert(id);
-        let _ = state.mempool_unfit.insert(id);
-        tracing::debug!(
-            order = id,
-            reasons = ?reasons,
-            "feeder: no connected miner can take this mempool order"
-        );
-        return Decision::Decided;
-    }
-    let Some(miner) = miner_with_room(state, &job) else {
-        tracing::debug!(
-            order = id,
-            "feeder: no ready miner has room for this mempool order"
-        );
-        if store_wait {
-            store_waiting(state, id, order);
-        }
-        return Decision::NoRoom;
-    };
-    if !state.router.stage_on(&miner, job) {
-        return Decision::NoRoom;
+    Some(job)
+}
+
+fn is_unfit_for_all_miners(state: &mut CoordinatorState, id: u64, job: &Job) -> bool {
+    let reasons = state.router.ineligible_reasons(job);
+    if reasons.len() != state.router.miner_ids().len() {
+        return false;
     }
     let _ = state.mempool_seen.insert(id);
+    let _ = state.mempool_unfit.insert(id);
+    tracing::debug!(
+        order = id,
+        reasons = ?reasons,
+        "feeder: no connected miner can take this mempool order"
+    );
+    true
+}
+
+fn record_no_room(
+    state: &mut CoordinatorState,
+    id: u64,
+    order: JobOrder,
+    store_wait: bool,
+) -> Decision {
+    tracing::debug!(
+        order = id,
+        "feeder: no ready miner has room for this mempool order"
+    );
+    if store_wait {
+        store_waiting(state, id, order);
+    }
+    Decision::NoRoom
+}
+
+fn record_staged(state: &mut CoordinatorState, id: u64, order: &JobOrder, miner: &str) {
+    let _ = state.mempool_seen.insert(id);
     let key = order.order_id.clone();
-    let _ = state
-        .mempool_orders
-        .insert(key.clone(), order_gates(&order));
-    let _ = state.router.mempool_in_flight.insert(key, miner.clone());
+    let _ = state.mempool_orders.insert(key.clone(), order_gates(order));
+    let _ = state.router.mempool_in_flight.insert(key, miner.to_owned());
     tracing::info!(
         order = %crate::types::hex::hex_encode(&order.order_id),
         miner = %miner,
         nodes = order.nodes.len(),
         "feeder: staged mempool order"
     );
-    state.sessions.wake_dispatcher(&miner);
-    Decision::Staged
+    state.sessions.wake_dispatcher(miner);
 }
 
 #[cfg(test)]
