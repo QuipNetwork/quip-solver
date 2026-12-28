@@ -12,7 +12,7 @@ use crate::types::calibration::ReferenceWinner;
 use quip_proto::v1::{coord_msg, Calibrate, CalibrationInstance, FamilyDescriptor};
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 /// How long the coordinator waits past a calibration deadline before it
@@ -114,12 +114,6 @@ impl CalibrationPlan {
     }
 }
 
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
 /// Start the calibration of `miner_id`, if one is due: mark it sent, hold its
 /// jobs back in the router, and arm the deadline timer. Returns the message
 /// to send. The caller holds the state lock and sends after releasing it.
@@ -131,7 +125,12 @@ pub(crate) fn start_due(
     session_topology_hash: &[u8],
 ) -> Option<Calibrate> {
     let plan = st.calibration.as_mut()?;
-    let calibrate = plan.due_for(miner_id, features, session_topology_hash, now_unix_ms())?;
+    let calibrate = plan.due_for(
+        miner_id,
+        features,
+        session_topology_hash,
+        crate::types::now_unix_ms(),
+    )?;
     let deadline_s = plan.deadline_s();
     st.router.begin_calibration(miner_id);
     tracing::info!(

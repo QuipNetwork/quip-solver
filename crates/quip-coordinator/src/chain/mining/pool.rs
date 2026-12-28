@@ -58,41 +58,48 @@ const METADATA_HASH_ENABLED: u8 = 0x01;
 #[must_use]
 pub fn decode_pending_proof(bytes: &[u8], ctx: &RuntimeTxContext) -> Option<PendingProof> {
     let input = &mut &bytes[..];
-    let declared = Compact::<u32>::decode(input).ok()?.0;
-    if usize::try_from(declared).ok()? != input.len() {
-        return None;
-    }
-    if input.read_byte().ok()? != SIGNED_V4 {
-        return None;
-    }
-    if input.read_byte().ok()? != MULTI_ADDRESS_ID {
-        return None;
-    }
-    let account = <[u8; 32]>::decode(input).ok()?;
-    let signature = HybridTxSignature::decode(input).ok()?;
+    read_length_prefix(input)?;
+    let (account, signature) = read_signer(input)?;
     let extra_start = offset(bytes, input)?;
     let metadata_hash_mode = read_signed_extensions(input)?;
     let call_start = offset(bytes, input)?;
-    if input.read_byte().ok()? != QUANTUM_POW_PALLET_INDEX {
-        return None;
-    }
-    if input.read_byte().ok()? != SUBMIT_PROOF_CALL_INDEX {
-        return None;
-    }
-    let proof = QuantumProof::decode(input).ok()?;
-    if !input.is_empty() {
-        return None;
-    }
+    let proof = read_submit_proof_call(input)?;
     let extra = bytes.get(extra_start..call_start)?;
     let call = bytes.get(call_start..)?;
-    if !signature_holds(&signature, &account, call, extra, metadata_hash_mode, ctx) {
-        return None;
-    }
+    signature_holds(&signature, &account, call, extra, metadata_hash_mode, ctx).then_some(())?;
     Some(PendingProof {
         extrinsic_hash: extrinsic_hash(bytes),
         account,
         proof,
     })
+}
+
+/// Consume the next byte and require it to equal `want`.
+fn expect_byte(input: &mut &[u8], want: u8) -> Option<()> {
+    (input.read_byte().ok()? == want).then_some(())
+}
+
+/// Consume the compact length prefix and require it to match the bytes after it.
+fn read_length_prefix(input: &mut &[u8]) -> Option<()> {
+    let declared = Compact::<u32>::decode(input).ok()?.0;
+    (usize::try_from(declared).ok()? == input.len()).then_some(())
+}
+
+/// Consume the signed v4 envelope header: the signer account and signature.
+fn read_signer(input: &mut &[u8]) -> Option<([u8; 32], HybridTxSignature)> {
+    expect_byte(input, SIGNED_V4)?;
+    expect_byte(input, MULTI_ADDRESS_ID)?;
+    let account = <[u8; 32]>::decode(input).ok()?;
+    let signature = HybridTxSignature::decode(input).ok()?;
+    Some((account, signature))
+}
+
+/// Consume a `QuantumPow.submit_proof` call that ends the extrinsic.
+fn read_submit_proof_call(input: &mut &[u8]) -> Option<QuantumProof> {
+    expect_byte(input, QUANTUM_POW_PALLET_INDEX)?;
+    expect_byte(input, SUBMIT_PROOF_CALL_INDEX)?;
+    let proof = QuantumProof::decode(input).ok()?;
+    input.is_empty().then_some(proof)
 }
 
 /// Position of `rest` inside `bytes`, where `rest` is a suffix of `bytes`.
@@ -310,8 +317,20 @@ mod tests {
         }
     }
 
-    fn signed(call: &[u8]) -> (HybridPair, Vec<u8>) {
-        let pair = HybridPair::from_string("//Alice", None).expect("alice");
+    fn alice_pair() -> &'static HybridPair {
+        static ALICE: std::sync::OnceLock<HybridPair> = std::sync::OnceLock::new();
+        ALICE.get_or_init(|| HybridPair::from_string("//Alice", None).expect("alice"))
+    }
+
+    fn bob_account() -> [u8; 32] {
+        static BOB: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+        *BOB.get_or_init(|| {
+            signer_account_bytes(&HybridPair::from_string("//Bob", None).expect("bob"))
+        })
+    }
+
+    fn signed(call: &[u8]) -> (&'static HybridPair, Vec<u8>) {
+        let pair = alice_pair();
         let ctx = SignedExtensionContext {
             account_nonce: 3,
             genesis_hash: [0x11; 32],
@@ -319,7 +338,7 @@ mod tests {
             transaction_version: 1,
             tip: 0,
         };
-        let ext = build_hybrid_signed_extrinsic(&pair, call, &ctx);
+        let ext = build_hybrid_signed_extrinsic(pair, call, &ctx);
         (pair, ext)
     }
 
@@ -361,12 +380,11 @@ mod tests {
 
     /// Replace the account field with Bob's account.
     fn with_bob_as_signer(mut ext: Vec<u8>, alice: &HybridPair) -> Vec<u8> {
-        let bob = HybridPair::from_string("//Bob", None).expect("bob");
         let at = ext
             .windows(32)
             .position(|w| w == signer_account_bytes(alice))
             .expect("account field");
-        let _ = ext.splice(at..at + 32, signer_account_bytes(&bob));
+        let _ = ext.splice(at..at + 32, bob_account());
         ext
     }
 
@@ -382,23 +400,23 @@ mod tests {
 
     #[test]
     fn a_metadata_hash_signer_is_accepted_on_its_account_binding() {
-        let alice = HybridPair::from_string("//Alice", None).expect("alice");
+        let alice = alice_pair();
         let call = encode_submit_proof_call(&proof());
         let ext = signed_with(
-            &alice,
+            alice,
             &call,
             &extra_with(&[0x00], 0x01),
             &additional_with_metadata_hash(),
         );
         let pending = decode_pending_proof(&ext, &CTX).expect("decodes");
-        assert_eq!(pending.account, signer_account_bytes(&alice));
+        assert_eq!(pending.account, signer_account_bytes(alice));
     }
 
     #[test]
     fn a_signed_submit_proof_round_trips() {
         let (pair, ext) = signed(&encode_submit_proof_call(&proof()));
         let pending = decode_pending_proof(&ext, &CTX).expect("decodes");
-        assert_eq!(pending.account, signer_account_bytes(&pair));
+        assert_eq!(pending.account, signer_account_bytes(pair));
         assert_eq!(pending.proof, proof());
         // The pool hash is `blake2_256` of the whole blob, length prefix included.
         assert_eq!(pending.extrinsic_hash, blake2_256(&ext));
@@ -415,7 +433,7 @@ mod tests {
         *tampered.last_mut().expect("byte") ^= 0x01;
 
         let metadata_hash_ext = signed_with(
-            &alice,
+            alice,
             &call,
             &extra_with(&[0x00], 0x01),
             &additional_with_metadata_hash(),
@@ -449,11 +467,11 @@ mod tests {
             ("signed for another chain", ext.clone(), other_chain),
             ("signed for another runtime", ext.clone(), other_runtime),
             ("tampered call", tampered, CTX),
-            ("swapped account", with_bob_as_signer(ext, &alice), CTX),
+            ("swapped account", with_bob_as_signer(ext, alice), CTX),
             (
                 "mortal era",
                 signed_with(
-                    &alice,
+                    alice,
                     &call,
                     &extra_with(&[0x15, 0x00], 0x00),
                     &encode_additional(100, 1, &[0x11; 32]),
@@ -462,13 +480,13 @@ mod tests {
             ),
             (
                 "metadata-hash entry with a foreign account",
-                with_bob_as_signer(metadata_hash_ext, &alice),
+                with_bob_as_signer(metadata_hash_ext, alice),
                 CTX,
             ),
             (
                 "unknown metadata-hash mode",
                 signed_with(
-                    &alice,
+                    alice,
                     &call,
                     &extra_with(&[0x00], 0x02),
                     &encode_additional(100, 1, &[0x11; 32]),
@@ -577,7 +595,8 @@ mod fetch_tests {
         };
         use crate::chain::codec::scale_types::encode_submit_proof_call;
         use crate::types::proof::QuantumProof;
-        let pair = HybridPair::from_string("//Alice", None).expect("alice");
+        static ALICE: std::sync::OnceLock<HybridPair> = std::sync::OnceLock::new();
+        let pair = ALICE.get_or_init(|| HybridPair::from_string("//Alice", None).expect("alice"));
         let call = encode_submit_proof_call(&QuantumProof {
             topology_hash: sp_core::H256::repeat_byte(1),
             nonce: sp_core::U256::from(42u64),
@@ -592,7 +611,7 @@ mod fetch_tests {
             transaction_version,
             tip: 0,
         };
-        hex_encode(&build_hybrid_signed_extrinsic(&pair, &call, &ctx))
+        hex_encode(&build_hybrid_signed_extrinsic(pair, &call, &ctx))
     }
 
     #[tokio::test]
@@ -670,6 +689,9 @@ mod fetch_tests {
             MinerKind::Cpu,
             validator,
         );
-        assert!(client.fetch_pending_proofs().await.is_err());
+        assert!(matches!(
+            client.fetch_pending_proofs().await,
+            Err(ChainError::Unavailable(_))
+        ));
     }
 }

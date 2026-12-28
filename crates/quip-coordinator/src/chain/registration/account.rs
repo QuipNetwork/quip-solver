@@ -5,7 +5,7 @@
 //! and the field offset are both stable, so this module builds the key and
 //! reads the field directly.
 
-use crate::chain::codec::extrinsic::{blake2_128, twox128};
+use crate::chain::codec::extrinsic::blake2_128_concat_map_key;
 
 /// Byte offset of `data.free` inside a SCALE-encoded `AccountInfo`.
 ///
@@ -17,13 +17,7 @@ const FREE_OFFSET: usize = 16;
 /// Substrate storage key for `System.Account(account)`.
 #[must_use]
 pub fn system_account_storage_key(account: &[u8; 32]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(16 + 16 + 16 + 32);
-    key.extend_from_slice(&twox128(b"System"));
-    key.extend_from_slice(&twox128(b"Account"));
-    // Blake2_128Concat: the 16-byte hash then the raw key.
-    key.extend_from_slice(&blake2_128(account));
-    key.extend_from_slice(account);
-    key
+    blake2_128_concat_map_key(b"System", b"Account", account)
 }
 
 /// Pull `data.free` out of a SCALE-encoded `AccountInfo`.

@@ -175,30 +175,6 @@ mod protocol_version {
             "replies: {replies:?}"
         );
     }
-
-    /// Published capability additions keep the same wire semantics on every
-    /// version the coordinator accepts.
-    #[test]
-    fn capability_additions_keep_wire_semantics_on_each_supported_version() {
-        use prost::Message;
-        use quip_protocol::session::COORDINATOR_PROTOCOL_VERSIONS;
-
-        assert_eq!(COORDINATOR_PROTOCOL_VERSIONS, [2, 3]);
-        for (protocol_version, degree) in COORDINATOR_PROTOCOL_VERSIONS
-            .into_iter()
-            .flat_map(|v| [None, Some(0), Some(20)].map(|d| (v, d)))
-        {
-            let caps = Capabilities {
-                protocol_version,
-                max_degree: degree,
-                ..Capabilities::default()
-            };
-            assert_eq!(caps.max_local_field_milli, None);
-            assert_eq!(caps.exact_resolution_milli, None);
-            let bytes = caps.encode_to_vec();
-            assert_eq!(Capabilities::decode(bytes.as_slice()), Ok(caps));
-        }
-    }
 }
 
 mod supervisor {

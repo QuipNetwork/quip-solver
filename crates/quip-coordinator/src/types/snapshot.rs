@@ -3,7 +3,7 @@
 
 use crate::types::family::ChallengeFamily;
 use crate::types::proof::QuantumProof;
-use crate::types::topology::{topology_hash_sets, DEFAULT_SPIN_SET};
+use crate::types::topology::{topology_hash_sets, Topology, DEFAULT_SPIN_SET};
 
 /// Round length the chain targets: fixed in runtimes 118 and 119, and the
 /// default of runtime 120 (`QuantumPowTargetProofBlocks`) when
@@ -69,6 +69,24 @@ pub struct MiningSnapshot {
     /// Problem family bound to this challenge. `None` keeps the legacy draw.
     /// Set once when the snapshot is built. A change is a new challenge.
     pub family: Option<ChallengeFamily>,
+}
+
+impl MiningSnapshot {
+    /// Session topology keyed by the chain hash already stored on this snapshot.
+    ///
+    /// Miners look a topology up by the hash a lease names. A family topology
+    /// hash also covers the descriptor, so rebuilding from the value sets
+    /// would not match that hash.
+    #[must_use]
+    pub(crate) fn to_topology(&self) -> Topology {
+        Topology {
+            hash: self.topology_hash.clone(),
+            nodes: self.nodes.clone(),
+            edges: self.edges.iter().copied().unzip(),
+            allowed_h: self.allowed_h_milli.clone(),
+            allowed_j: self.allowed_j_milli.clone(),
+        }
+    }
 }
 
 /// Difficulty-decay parameters read alongside the snapshot (independent

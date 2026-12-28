@@ -19,7 +19,7 @@ use chacha20poly1305::aead::Aead as _;
 use chacha20poly1305::{KeyInit as _, XChaCha20Poly1305, XNonce};
 use serde_json::Value;
 
-use crate::types::hex::hex_decode;
+use crate::types::hex::{hex_decode, hex_encode_raw};
 
 pub use crate::types::keystore::PASSPHRASE_ENV;
 
@@ -36,7 +36,7 @@ const NO_PASSPHRASE: &str = "keystore is encrypted; set QUIP_KEYSTORE_PASSPHRASE
 const BAD_TAG: &str = "cannot decrypt keystore: wrong passphrase or damaged file";
 
 /// Argon2id costs: memory in KiB, passes, and lanes.
-struct KdfCost {
+pub(crate) struct KdfCost {
     m_kib: u32,
     t: u32,
     p: u32,
@@ -52,9 +52,17 @@ const MAX_COST: KdfCost = KdfCost {
 };
 
 /// The costs of a new encrypted keystore: 64 MiB, 3 passes, 1 lane.
-const DEFAULT_COST: KdfCost = KdfCost {
+pub(crate) const DEFAULT_COST: KdfCost = KdfCost {
     m_kib: 65_536,
     t: 3,
+    p: 1,
+};
+
+/// Low Argon2id costs for fast encrypted-keystore tests.
+#[cfg(test)]
+pub(crate) const CHEAP: KdfCost = KdfCost {
+    m_kib: 64,
+    t: 1,
     p: 1,
 };
 
@@ -67,9 +75,22 @@ const DEFAULT_COST: KdfCost = KdfCost {
 /// Returns an error when the passphrase is empty, when the system randomness
 /// source fails, or when the key derivation fails.
 pub fn encode_keystore(seed: &[u8; 32], passphrase: Option<&str>) -> Result<String, String> {
+    encode_keystore_with_cost(seed, passphrase, &DEFAULT_COST)
+}
+
+/// Encode `seed` as keystore file text using explicit Argon2id `cost` when
+/// `passphrase` is `Some`.
+pub(crate) fn encode_keystore_with_cost(
+    seed: &[u8; 32],
+    passphrase: Option<&str>,
+    cost: &KdfCost,
+) -> Result<String, String> {
     match passphrase {
-        None => Ok(format!("{{\"master_seed_hex\":\"{}\"}}\n", hex_lower(seed))),
-        Some(passphrase) => encrypt_seed(seed, passphrase, &DEFAULT_COST),
+        None => Ok(format!(
+            "{{\"master_seed_hex\":\"{}\"}}\n",
+            hex_encode_raw(seed)
+        )),
+        Some(passphrase) => encrypt_seed(seed, passphrase, cost),
     }
 }
 
@@ -112,20 +133,8 @@ fn decode_plain(v: &Value) -> Result<[u8; 32], String> {
 
 /// The seed of an encrypted keystore, version 2.
 fn decode_encrypted(v: &Value, passphrase: Option<&str>) -> Result<[u8; 32], String> {
-    let kdf_name = text_field(v, "/kdf/name")?;
-    if kdf_name != KDF_NAME {
-        return Err(format!("unsupported keystore format: kdf {kdf_name}"));
-    }
-    let cipher_name = text_field(v, "/cipher/name")?;
-    if cipher_name != CIPHER_NAME {
-        return Err(format!("unsupported keystore format: cipher {cipher_name}"));
-    }
-    let cost = KdfCost {
-        m_kib: u32_field(v, "/kdf/m_kib")?,
-        t: u32_field(v, "/kdf/t")?,
-        p: u32_field(v, "/kdf/p")?,
-    };
-    check_cost(&cost)?;
+    check_algorithms(v)?;
+    let cost = read_cost(v)?;
     let Some(passphrase) = passphrase.filter(|p| !p.is_empty()) else {
         return Err(NO_PASSPHRASE.to_string());
     };
@@ -138,8 +147,41 @@ fn decode_encrypted(v: &Value, passphrase: Option<&str>) -> Result<[u8; 32], Str
     let ciphertext = hex_field(v, "/ciphertext_hex")?;
 
     let cipher = cipher_for(passphrase, &salt, &cost)?;
+    decrypt_seed(&cipher, &nonce, &ciphertext)
+}
+
+/// Refuse a KDF or cipher other than the ones this decoder implements.
+fn check_algorithms(v: &Value) -> Result<(), String> {
+    let kdf_name = text_field(v, "/kdf/name")?;
+    if kdf_name != KDF_NAME {
+        return Err(format!("unsupported keystore format: kdf {kdf_name}"));
+    }
+    let cipher_name = text_field(v, "/cipher/name")?;
+    if cipher_name != CIPHER_NAME {
+        return Err(format!("unsupported keystore format: cipher {cipher_name}"));
+    }
+    Ok(())
+}
+
+/// The Argon2id costs a file records, refused when above [`MAX_COST`].
+fn read_cost(v: &Value) -> Result<KdfCost, String> {
+    let cost = KdfCost {
+        m_kib: u32_field(v, "/kdf/m_kib")?,
+        t: u32_field(v, "/kdf/t")?,
+        p: u32_field(v, "/kdf/p")?,
+    };
+    check_cost(&cost)?;
+    Ok(cost)
+}
+
+/// Open the sealed seed, wiping the plaintext buffer before returning.
+fn decrypt_seed(
+    cipher: &XChaCha20Poly1305,
+    nonce: &[u8; NONCE_LEN],
+    ciphertext: &[u8],
+) -> Result<[u8; 32], String> {
     let mut plaintext = cipher
-        .decrypt(&XNonce::from(nonce), ciphertext.as_slice())
+        .decrypt(&XNonce::from(*nonce), ciphertext)
         .map_err(|_| BAD_TAG.to_string())?;
     let seed = <[u8; 32]>::try_from(plaintext.as_slice())
         .map_err(|_| "the decrypted keystore master_seed must be 32 bytes".to_string());
@@ -202,9 +244,9 @@ fn encrypt_seed(seed: &[u8; 32], passphrase: &str, cost: &KdfCost) -> Result<Str
         cost.m_kib,
         cost.t,
         cost.p,
-        hex_lower(&salt),
-        hex_lower(&nonce),
-        hex_lower(&ciphertext),
+        hex_encode_raw(&salt),
+        hex_encode_raw(&nonce),
+        hex_encode_raw(&ciphertext),
     ))
 }
 
@@ -245,16 +287,6 @@ fn hex_field(v: &Value, pointer: &str) -> Result<Vec<u8>, String> {
         .map_err(|_| format!("keystore field {pointer} is not valid hex"))
 }
 
-/// Lower-case hex, no `0x` prefix: the keystore field shape.
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(s, "{b:02x}");
-    }
-    s
-}
-
 /// Overwrite a secret buffer with zeros.
 ///
 /// `black_box` stops the compiler from removing the writes as dead stores.
@@ -271,13 +303,6 @@ mod tests {
     const SEED: [u8; 32] = [0x5a; 32];
     const HEX: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
     const BAD_TAG: &str = "cannot decrypt keystore: wrong passphrase or damaged file";
-
-    /// Low Argon2 costs, so the encrypted tests run fast.
-    const CHEAP: KdfCost = KdfCost {
-        m_kib: 64,
-        t: 1,
-        p: 1,
-    };
 
     fn encode_cheap(passphrase: &str) -> String {
         encrypt_seed(&SEED, passphrase, &CHEAP).expect("cheap encryption succeeds")
@@ -351,7 +376,25 @@ mod tests {
 
     #[test]
     fn an_empty_passphrase_is_refused_at_encode() {
-        assert!(encode_keystore(&SEED, Some("")).is_err());
+        assert_eq!(
+            encode_keystore(&SEED, Some("")).unwrap_err(),
+            "the keystore passphrase is empty"
+        );
+    }
+
+    #[test]
+    fn default_kdf_cost_is_valid_and_within_limits() {
+        check_cost(&DEFAULT_COST).expect("DEFAULT_COST must stay within MAX_COST");
+        let params = Params::new(
+            DEFAULT_COST.m_kib,
+            DEFAULT_COST.t,
+            DEFAULT_COST.p,
+            Some(KEY_LEN),
+        )
+        .expect("DEFAULT_COST must build valid Argon2id Params");
+        assert_eq!(params.m_cost(), DEFAULT_COST.m_kib);
+        assert_eq!(params.t_cost(), DEFAULT_COST.t);
+        assert_eq!(params.p_cost(), DEFAULT_COST.p);
     }
 
     #[test]

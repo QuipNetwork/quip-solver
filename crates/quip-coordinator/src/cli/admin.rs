@@ -269,13 +269,7 @@ pub(crate) fn run_set_family_cli(args: SetFamilyArgs) -> StdExitCode {
 pub(crate) fn set_family_params(args: &SetFamilyArgs) -> Result<SeedParams, String> {
     let params = match (&args.params_hex, args.weak_milli, args.pairs) {
         (Some(hex), None, None) => {
-            let hex = hex.trim();
-            let hex = if hex.starts_with("0x") {
-                hex.to_string()
-            } else {
-                format!("0x{hex}")
-            };
-            hex_decode(&hex).map_err(|e| format!("--params-hex: {e}"))?
+            hex_decode(hex.trim()).map_err(|e| format!("--params-hex: {e}"))?
         }
         (None, Some(weak), Some(pairs)) => twisted_dimer_params(weak, pairs),
         _ => return Err("give --weak-milli with --pairs, or --params-hex".into()),

@@ -58,9 +58,14 @@ impl LivenessTable {
         stats: &HashMap<String, String>,
         current_generation: u64,
     ) -> Vec<LivenessEvent> {
-        let prev = self.0.get(miner_id).cloned().unwrap_or_default();
-        let (next, events) = evaluate_status(&prev, stats, current_generation);
-        let _ = self.0.insert(miner_id.to_owned(), next);
+        let default = MinerLiveness::default();
+        let prev = self.0.get(miner_id).unwrap_or(&default);
+        let (next, events) = evaluate_status(prev, stats, current_generation);
+        if let Some(slot) = self.0.get_mut(miner_id) {
+            *slot = next;
+        } else {
+            let _ = self.0.insert(miner_id.to_owned(), next);
+        }
         events
     }
 }

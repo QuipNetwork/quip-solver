@@ -106,20 +106,6 @@ pub(crate) struct DriveArgs {
     pub(crate) device: Option<usize>,
 }
 
-pub(crate) fn now_unix_ms() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "unix millis fit u64 for practical coordinator lifetimes"
-    )]
-    {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64
-    }
-}
-
 pub(crate) type BuiltJobs = (
     Vec<Job>,
     Option<Topology>,
@@ -310,7 +296,7 @@ pub(crate) async fn drive_main(args: DriveArgs, log_level: LogLevel) -> StdExitC
     let deadline_ms = if args.deadline_ms == 0 {
         0
     } else {
-        now_unix_ms() + args.deadline_ms
+        crate::types::now_unix_ms() + args.deadline_ms
     };
     let (jobs, topology, target) = match build_jobs(&args, spec, deadline_ms) {
         Ok(v) => v,

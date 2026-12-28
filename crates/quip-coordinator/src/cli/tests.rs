@@ -143,7 +143,10 @@ async fn drive_resolves_default_presets_named_presets_and_files() {
     assert_eq!(spec.topology.hash, smoke.topology.hash);
     args.topology = None;
     args.topology_preset = Some("unknown".into());
-    assert!(resolve_topology(&args).await.is_err());
+    let err = resolve_topology(&args)
+        .await
+        .expect_err("unknown topology preset must fail");
+    assert!(err.contains("unknown"), "{err}");
 }
 
 fn resolved_chain_fixture() -> Result<TopologySpec, String> {
@@ -259,7 +262,8 @@ fn drive_resolved_chain_topology_drives_leases_and_nonce_replay() {
         problem_milli(problem).expect("valid replay coefficients").0,
         vec![0, 0]
     );
-    assert!(build_jobs(&list_args, None, 0).is_err());
+    let err = build_jobs(&list_args, None, 0).expect_err("nonce list without topology must fail");
+    assert!(!err.is_empty());
 }
 
 #[tokio::test]
@@ -352,7 +356,7 @@ fn qui_1540_seed_chain_accepts_signed_milli_values_and_keeps_the_default() {
 #[test]
 fn qui_1540_energy_options_keep_numeric_and_unsigned_constraints() {
     for value in ["--bogus", "-oops"] {
-        assert!(Cli::try_parse_from([
+        let _ = Cli::try_parse_from([
             "quip-coordinator",
             "drive",
             "--miner",
@@ -362,8 +366,8 @@ fn qui_1540_energy_options_keep_numeric_and_unsigned_constraints() {
             "--target-energy",
             value,
         ])
-        .is_err());
-        assert!(Cli::try_parse_from([
+        .expect_err("non-numeric --target-energy must fail");
+        let _ = Cli::try_parse_from([
             "quip-coordinator",
             "seed-chain",
             "--sudo-key",
@@ -371,9 +375,9 @@ fn qui_1540_energy_options_keep_numeric_and_unsigned_constraints() {
             "--max-energy-milli",
             value,
         ])
-        .is_err());
+        .expect_err("non-numeric --max-energy-milli must fail");
     }
-    assert!(Cli::try_parse_from([
+    let _ = Cli::try_parse_from([
         "quip-coordinator",
         "drive",
         "--miner",
@@ -384,8 +388,8 @@ fn qui_1540_energy_options_keep_numeric_and_unsigned_constraints() {
         "--num-reads",
         "64",
     ])
-    .is_err());
-    assert!(Cli::try_parse_from([
+    .expect_err("flag after --target-energy must fail");
+    let _ = Cli::try_parse_from([
         "quip-coordinator",
         "drive",
         "--miner",
@@ -395,15 +399,15 @@ fn qui_1540_energy_options_keep_numeric_and_unsigned_constraints() {
         "--count",
         "-1",
     ])
-    .is_err());
-    assert!(Cli::try_parse_from([
+    .expect_err("negative --count must fail");
+    let _ = Cli::try_parse_from([
         "quip-coordinator",
         "seed-chain",
         "--sudo-key",
         "//Alice",
         "--max-energy-milli=-0.5",
     ])
-    .is_err());
+    .expect_err("fractional --max-energy-milli must fail");
 }
 
 #[test]

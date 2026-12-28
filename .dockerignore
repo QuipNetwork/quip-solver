@@ -50,9 +50,18 @@ dwave_topologies/topologies/advantage_system*.py
 dwave_topologies/topologies/__pycache__
 
 # Build artifacts
+target/
 dist/
 build/
 *.whl
+
+# Local workspace state
+.beads/
+.beads.gate.lock
+.dolt/
+.worktrees/
+.tmp/
+node_modules/
 
 # Other
 akash/web/

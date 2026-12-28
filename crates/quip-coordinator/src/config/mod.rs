@@ -456,6 +456,28 @@ fn parse_miner_identity(miner: &toml::Table) -> Result<MinerIdentity, ConfigErro
 /// two such sections resolve to the same ordinal. Returns
 /// [`ConfigError::IndexedSingleDeviceSection`] when a backend that launches one
 /// miner (`[cpu]`, `[metal]`) is written in the indexed `[backend.N]` form.
+///
+/// # Examples
+/// ```
+/// use quip_coordinator::config::{parse_config, ConfigError};
+///
+/// let cfg = parse_config(
+///     r#"
+///     [miner]
+///     validators = ["ws://127.0.0.1:9944"]
+///     signer_key = "0x1111111111111111111111111111111111111111111111111111111111111111"
+///     public_host = "miner.example.org"
+///     public_port = 30333
+///
+///     [cpu]
+///     binary = "quip-cpu-sa"
+///     "#,
+/// )?;
+/// assert_eq!(cfg.validators, vec!["ws://127.0.0.1:9944"]);
+/// assert_eq!(cfg.launch.len(), 1);
+/// assert_eq!(cfg.launch[0].miner_id, "cpu-0");
+/// # Ok::<(), ConfigError>(())
+/// ```
 pub fn parse_config(toml_text: &str) -> Result<CoordinatorConfig, ConfigError> {
     let root: toml::Table =
         toml::from_str(toml_text).map_err(|e| ConfigError::BadToml(e.to_string()))?;
@@ -489,12 +511,7 @@ pub fn parse_config(toml_text: &str) -> Result<CoordinatorConfig, ConfigError> {
 
     // Auto-funding. A blank `faucet_url` reads as "disabled" so an operator can
     // switch it off by emptying the value instead of deleting the line.
-    let faucet_url = miner
-        .get("faucet_url")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
+    let faucet_url = optional_str(miner, "faucet_url");
     let plancks_of = |key: &str, default: u128| -> u128 {
         miner
             .get(key)

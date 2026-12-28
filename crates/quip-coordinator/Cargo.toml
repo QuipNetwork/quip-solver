@@ -44,20 +44,8 @@ reqwest = { version = "0.12", default-features = false, features = [
     "json",
 ] }
 tonic = { workspace = true }
-tokio = { workspace = true, features = [
-    "rt-multi-thread",
-    "macros",
-    "net",
-    "process",
-    "io-util",
-    "sync",
-    "time",
-    "signal",
-    "fs",
-] }
+tokio = { workspace = true, features = ["process", "fs"] }
 tokio-stream = { version = "0.1", features = ["net"] }
-tower = { version = "0.5", features = ["util"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
 axum = "0.8"
 tower-http = { version = "0.6", features = ["fs"] }
 toml = "0.8"
@@ -85,18 +73,12 @@ ising-generators = "0.0.18"
 quip-coordinator = { path = ".", features = ["test-support"] }
 prost = { workspace = true }
 tempfile = "3"
-quantum-validation = { git = "https://gitlab.com/quip.network/quip-validator.git", tag = "v0.5.2", version = "0.5.0" }
-quip-transaction-crypto = { git = "https://gitlab.com/quip.network/quip-validator.git", tag = "v0.5.2", version = "0.5.0" }
 quip-transaction-crypto-core = { git = "https://gitlab.com/quip.network/quip-validator.git", tag = "v0.5.2", version = ">=0.1.0" }
-quip-protocol = "0.0.18"
-quip-proto = "0.0.18"
-sp-core = { git = "https://github.com/QuipNetwork/polkadot-sdk.git", tag = "v0.4.1", default-features = false, features = ["std"] }
-parity-scale-codec = { version = "3.7.5", default-features = false, features = ["derive", "std"] }
 jsonrpsee = { version = "0.24", features = ["ws-client", "client-ws-transport-tls", "macros", "server"] }
-blake2 = "0.10"
-twox-hash = "1.6"
 rand = "0.8"
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "test-util"] }
+tokio = { workspace = true, features = ["test-util"] }
+tower = { version = "0.5", features = ["util"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 quip-solver-conformance = "0.0.18"
 quip-solver-core = "0.0.18"
 

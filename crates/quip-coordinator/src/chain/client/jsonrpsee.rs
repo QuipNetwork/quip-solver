@@ -31,7 +31,12 @@ pub(crate) const RPC_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// node; it does not wait a full minute before moving on.
 pub(crate) const RPC_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
-async fn rpc_http(url: &str, method: &str, params: Value) -> Result<Value, ChainError> {
+async fn rpc_http(
+    url: &str,
+    method: &str,
+    params: Value,
+    request_timeout: Duration,
+) -> Result<Value, ChainError> {
     use jsonrpsee::core::client::ClientT;
     use jsonrpsee::http_client::HttpClientBuilder;
 
@@ -39,7 +44,7 @@ async fn rpc_http(url: &str, method: &str, params: Value) -> Result<Value, Chain
     // wraps the full transport send (connect + response), so one budget covers
     // both phases and surfaces as Unavailable for failover.
     let client = HttpClientBuilder::default()
-        .request_timeout(RPC_REQUEST_TIMEOUT)
+        .request_timeout(request_timeout)
         .build(url)
         .map_err(|e| ChainError::Unavailable(format!("http client: {e}")))?;
     let result: Value = client
@@ -49,23 +54,27 @@ async fn rpc_http(url: &str, method: &str, params: Value) -> Result<Value, Chain
     Ok(result)
 }
 
-/// Open a WebSocket client to `url` within [`RPC_CONNECT_TIMEOUT`].
-async fn connect_ws(url: &str) -> Result<WsClient, ChainError> {
+/// Open a WebSocket client to `url` within `connect_timeout`.
+async fn connect_ws(
+    url: &str,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+) -> Result<WsClient, ChainError> {
     use jsonrpsee::ws_client::WsClientBuilder;
 
     // connection_timeout only bounds TCP connect inside jsonrpsee. A peer that
     // accepts and never completes the WebSocket handshake still hangs build(),
     // so the whole build is wrapped in the same connect budget.
     let build = WsClientBuilder::default()
-        .connection_timeout(RPC_CONNECT_TIMEOUT)
-        .request_timeout(RPC_REQUEST_TIMEOUT)
+        .connection_timeout(connect_timeout)
+        .request_timeout(request_timeout)
         .build(url);
-    match tokio::time::timeout(RPC_CONNECT_TIMEOUT, build).await {
+    match tokio::time::timeout(connect_timeout, build).await {
         Ok(Ok(client)) => Ok(client),
         Ok(Err(e)) => Err(ChainError::Unavailable(format!("ws client: {e}"))),
         Err(_) => Err(ChainError::Unavailable(format!(
             "ws connect timed out after {}s",
-            RPC_CONNECT_TIMEOUT.as_secs()
+            connect_timeout.as_secs()
         ))),
     }
 }
@@ -93,12 +102,32 @@ fn rpc_params_from_value(params: Value) -> jsonrpsee::core::params::ArrayParams 
 /// it reports itself disconnected, or evicted when a request on it fails with
 /// any error other than a JSON-RPC error reply, including a request timeout.
 /// A JSON-RPC error reply from the node keeps the client.
-#[derive(Default)]
 pub struct JsonrpseeTransport {
     ws: tokio::sync::Mutex<HashMap<String, Arc<WsClient>>>,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+}
+
+impl Default for JsonrpseeTransport {
+    fn default() -> Self {
+        Self {
+            ws: tokio::sync::Mutex::new(HashMap::new()),
+            connect_timeout: RPC_CONNECT_TIMEOUT,
+            request_timeout: RPC_REQUEST_TIMEOUT,
+        }
+    }
 }
 
 impl JsonrpseeTransport {
+    #[cfg(test)]
+    pub(crate) fn with_timeouts(connect_timeout: Duration, request_timeout: Duration) -> Self {
+        Self {
+            ws: tokio::sync::Mutex::new(HashMap::new()),
+            connect_timeout,
+            request_timeout,
+        }
+    }
+
     /// The live client for `url`, connecting a new one when none is cached or
     /// the cached one has disconnected. The map lock is held only for the
     /// lookup and the insert, never across the connect or a request.
@@ -108,7 +137,7 @@ impl JsonrpseeTransport {
                 return Ok(Arc::clone(client));
             }
         }
-        let fresh = Arc::new(connect_ws(url).await?);
+        let fresh = Arc::new(connect_ws(url, self.connect_timeout, self.request_timeout).await?);
         let mut map = self.ws.lock().await;
         // Another caller may have connected while this one did. Keep the
         // first live client so all callers share one socket.
@@ -150,7 +179,7 @@ impl RpcTransport for JsonrpseeTransport {
         if url.starts_with("ws://") || url.starts_with("wss://") {
             self.rpc_ws(url, method, params).await
         } else {
-            rpc_http(url, method, params).await
+            rpc_http(url, method, params, self.request_timeout).await
         }
     }
 
@@ -162,22 +191,8 @@ impl RpcTransport for JsonrpseeTransport {
         unsub: &str,
     ) -> Result<BoxStream<'static, Result<Value, ChainError>>, ChainError> {
         use jsonrpsee::core::client::{Subscription, SubscriptionClientT};
-        use jsonrpsee::ws_client::WsClientBuilder;
 
-        let build = WsClientBuilder::default()
-            .connection_timeout(RPC_CONNECT_TIMEOUT)
-            .request_timeout(RPC_REQUEST_TIMEOUT)
-            .build(url);
-        let client = match tokio::time::timeout(RPC_CONNECT_TIMEOUT, build).await {
-            Ok(Ok(c)) => c,
-            Ok(Err(e)) => return Err(ChainError::Unavailable(format!("ws client: {e}"))),
-            Err(_) => {
-                return Err(ChainError::Unavailable(format!(
-                    "ws connect timed out after {}s",
-                    RPC_CONNECT_TIMEOUT.as_secs()
-                )))
-            }
-        };
+        let client = connect_ws(url, self.connect_timeout, self.request_timeout).await?;
         let sub_stream: Subscription<Value> = match client
             .subscribe(sub, rpc_params_from_value(params), unsub)
             .await
@@ -318,5 +333,14 @@ mod tests {
             .await
             .expect("the call after an eviction must reconnect");
         assert_ne!(before, after, "the call runs on a new connection");
+    }
+
+    #[test]
+    fn default_transport_uses_production_timeouts() {
+        let transport = JsonrpseeTransport::default();
+        assert_eq!(transport.connect_timeout, Duration::from_secs(5));
+        assert_eq!(transport.request_timeout, Duration::from_secs(15));
+        assert_eq!(transport.connect_timeout, RPC_CONNECT_TIMEOUT);
+        assert_eq!(transport.request_timeout, RPC_REQUEST_TIMEOUT);
     }
 }

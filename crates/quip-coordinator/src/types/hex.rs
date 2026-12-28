@@ -1,5 +1,16 @@
 //! Hex encoding for hashes, keys, and RPC parameters.
 
+/// Lowercase hex with no `0x` prefix.
+#[must_use]
+pub(crate) fn hex_encode_raw(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
 /// Hex-encode bytes with a `0x` prefix (for RPC params).
 #[must_use]
 pub fn hex_encode(bytes: &[u8]) -> String {

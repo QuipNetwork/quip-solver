@@ -5,7 +5,9 @@
 //! reads that seed and derives the hybrid sr25519 plus FN-DSA-512 pair from
 //! it, so the seed is the only secret on disk.
 
-use crate::chain::codec::keystore::{encode_keystore, PASSPHRASE_ENV};
+use crate::chain::codec::keystore::{
+    encode_keystore_with_cost, KdfCost, DEFAULT_COST, PASSPHRASE_ENV,
+};
 use quip_protocol::session::ExitCode;
 use std::fmt;
 use std::io::{ErrorKind, Write as _};
@@ -95,6 +97,14 @@ impl std::error::Error for KeygenError {}
 /// [`KeygenError::Encrypt`] if the encrypted format cannot be produced, and
 /// [`KeygenError::Io`] for any other filesystem failure.
 pub fn write_keystore(out: &Path, passphrase: Option<&str>) -> Result<(), KeygenError> {
+    write_keystore_with_cost(out, passphrase, &DEFAULT_COST)
+}
+
+pub(crate) fn write_keystore_with_cost(
+    out: &Path,
+    passphrase: Option<&str>,
+    cost: &KdfCost,
+) -> Result<(), KeygenError> {
     if out.exists() {
         return Err(KeygenError::Exists(out.to_path_buf()));
     }
@@ -107,7 +117,7 @@ pub fn write_keystore(out: &Path, passphrase: Option<&str>) -> Result<(), Keygen
     let mut seed = [0u8; 32];
     getrandom::getrandom(&mut seed).map_err(KeygenError::Random)?;
     // Encode before the file exists, so a failed encryption leaves no file.
-    let body = encode_keystore(&seed, passphrase).map_err(KeygenError::Encrypt)?;
+    let body = encode_keystore_with_cost(&seed, passphrase, cost).map_err(KeygenError::Encrypt)?;
 
     let mut opts = std::fs::OpenOptions::new();
     let _ = opts.write(true).create_new(true);
@@ -197,7 +207,8 @@ mod tests {
     #[test]
     fn keygen_with_encrypt_writes_an_encrypted_file() {
         let path = temp_path("encrypted");
-        write_keystore(&path, Some("pw")).expect("encrypted keygen should succeed");
+        write_keystore_with_cost(&path, Some("pw"), &crate::chain::codec::keystore::CHEAP)
+            .expect("encrypted keygen should succeed");
         let text = std::fs::read_to_string(&path).expect("keystore should be text");
 
         #[cfg(unix)]

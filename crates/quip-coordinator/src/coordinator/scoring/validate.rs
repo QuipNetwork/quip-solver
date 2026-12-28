@@ -277,12 +277,6 @@ pub fn validate_result(
     reason = "n_valid is solution count; pallet bound is 32, well below u32::MAX"
 )]
 pub fn validate_scored(rows: &[Vec<i8>], energies: &[i64], gates: &QualityGates) -> Validated {
-    let energy_valid_indices: Vec<usize> = energies
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &e)| (e < gates.min_energy_milli).then_some(i))
-        .collect();
-
     // Dedup before counting/diversity: exact duplicates and Z2-flip twins
     // (a solution and its global spin flip) are the same physical state and
     // must not be double counted or inflate the diversity score — most
@@ -291,8 +285,10 @@ pub fn validate_scored(rows: &[Vec<i8>], energies: &[i64], gates: &QualityGates)
     // already-scored valid indices, not the scoring loop. Keeps the first
     // occurrence, so it stays deterministic given the fixed solution order.
     let mut seen_canonical: HashSet<Vec<i8>> = HashSet::new();
-    let unique_valid_indices: Vec<usize> = energy_valid_indices
-        .into_iter()
+    let unique_valid_indices: Vec<usize> = energies
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &e)| (e < gates.min_energy_milli).then_some(i))
         .filter(|&i| {
             let spins = rows[i].as_slice();
             seen_canonical.insert(canonicalize_spins(spins))

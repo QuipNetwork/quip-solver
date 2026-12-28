@@ -175,14 +175,16 @@ fetch() {
     fi
     if curl "${curlopts[@]}" "$url"; then
       chmod +x "${DEST}/${name}" || true
-    elif [ "$mode" = optional ]; then
+    else
       # curl opens the output file before it reads the status line, so a miss
       # leaves a zero-byte file behind that the coordinator would then try to
-      # exec. Remove it so an absent asset is absent.
+      # exec. Remove it on any failure so an absent or broken asset is absent.
       rm -f "${DEST}/${name}"
-      echo "note: ${asset} not in release ${tag}; skipping" >&2
-    else
-      return 1
+      if [ "$mode" = optional ]; then
+        echo "note: ${asset} not in release ${tag}; skipping" >&2
+      else
+        return 1
+      fi
     fi
   done
 }
@@ -276,22 +278,27 @@ auto)
   ;;
 esac
 
+# fetch_backend HW TAG CORE...  — fetch the required CORE binaries for HW and
+# then every additional miner discovered in the release asset list.
+fetch_backend() {
+  local hw="$1" tag="$2"
+  shift 2
+  local proj="${GROUP}%2Fquip-solver-${hw}"
+  fetch required "$tag" "$proj" "$@" &&
+    fetch_discovered "$hw" "$tag" "$proj" "$@"
+}
+
 CUDA_CORE=("quip-cuda-sa" "quip-cuda-gibbs" "quip-cuda-msa")
 
 # Resolve a tag only for a miner this run actually wants, so a repo that is not
 # needed can never fail the run.
 if [ "$want_metal" = true ]; then
   METAL_TAG="$(miner_tag metal)"
-  fetch required "$METAL_TAG" "quip.network%2Fquip-solver-metal" "quip-metal-sa" "quip-metal-gibbs"
-  fetch_discovered metal "$METAL_TAG" "quip.network%2Fquip-solver-metal" \
-    "quip-metal-sa" "quip-metal-gibbs"
+  fetch_backend metal "$METAL_TAG" "quip-metal-sa" "quip-metal-gibbs"
 fi
 if [ "$want_cpu" = true ]; then
   CPU_TAG="$(miner_tag cpu)"
-  fetch required "$CPU_TAG" "quip.network%2Fquip-solver-cpu" \
-    "quip-cpu-sa" "quip-cpu-gibbs" "quip-cpu-sb"
-  fetch_discovered cpu "$CPU_TAG" "quip.network%2Fquip-solver-cpu" \
-    "quip-cpu-sa" "quip-cpu-gibbs" "quip-cpu-sb"
+  fetch_backend cpu "$CPU_TAG" "quip-cpu-sa" "quip-cpu-gibbs" "quip-cpu-sb"
 fi
 if [ "$want_cuda" = true ]; then
   if [ "$arch" != amd64 ]; then
@@ -302,12 +309,10 @@ if [ "$want_cuda" = true ]; then
     fi
   elif [ "$cuda_required" = true ]; then
     CUDA_TAG="$(miner_tag cuda)"
-    fetch required "$CUDA_TAG" "quip.network%2Fquip-solver-cuda" "${CUDA_CORE[@]}"
-    fetch_discovered cuda "$CUDA_TAG" "quip.network%2Fquip-solver-cuda" "${CUDA_CORE[@]}"
+    fetch_backend cuda "$CUDA_TAG" "${CUDA_CORE[@]}"
   else
     CUDA_TAG="$(miner_tag cuda)"
-    { fetch required "$CUDA_TAG" "quip.network%2Fquip-solver-cuda" "${CUDA_CORE[@]}" &&
-      fetch_discovered cuda "$CUDA_TAG" "quip.network%2Fquip-solver-cuda" "${CUDA_CORE[@]}"; } ||
+    fetch_backend cuda "$CUDA_TAG" "${CUDA_CORE[@]}" ||
       echo "note: cuda binaries optional (no GPU host)"
   fi
 fi
@@ -318,7 +323,7 @@ fi
 # is no published binary yet, so the container images keep installing from git.
 DWAVE_TAG="$(miner_tag dwave)"
 if [ "$os_tag" = darwin ]; then
-  fetch required "$DWAVE_TAG" "quip.network%2Fquip-solver-dwave" "quip-dwave-qa"
+  fetch required "$DWAVE_TAG" "${GROUP}%2Fquip-solver-dwave" "quip-dwave-qa"
 else
   echo "dwave: pip install 'quip-solver-dwave @ git+https://gitlab.com/${GROUP}/quip-solver-dwave.git@${DWAVE_TAG}'"
 fi

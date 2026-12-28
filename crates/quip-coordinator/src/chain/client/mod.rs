@@ -16,7 +16,7 @@ use crate::chain::client::jsonrpsee::JsonrpseeTransport;
 use crate::chain::client::transport::RpcTransport;
 use crate::chain::codec::extrinsic::RuntimeTxContext;
 use crate::chain::codec::scale_types::{NodeDescriptorV2Input, TopologyMetaScale};
-use crate::chain::sign::submit::{DescriptorOutcome, ParticipationOutcome, RegistrationOutcome};
+use crate::chain::sign::classify::{DescriptorOutcome, ParticipationOutcome, RegistrationOutcome};
 use crate::chain::{ChainClient, ChainError};
 use crate::types::calibration::ReferenceWinner;
 use crate::types::miner::{MinerInfo, MinerKind, SolverType};

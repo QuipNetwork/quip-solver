@@ -257,19 +257,7 @@ pub(super) fn submission_from_records(
         .map_or(Value::Null, |n| safe_u64("num_valid", solution_number, n));
     let ts_ns = wire_u128(ts_ns_of(chosen));
 
-    let any_submitted = records
-        .iter()
-        .any(|r| bool_field(r, "submitted") == Some(true));
-    let any_accepted = records
-        .iter()
-        .any(|r| bool_field(r, "accepted") == Some(true));
-    let outcome = if any_submitted {
-        "submitted"
-    } else if any_accepted {
-        "stored"
-    } else {
-        "rejected"
-    };
+    let outcome = result_kind_of(chosen);
 
     json!({
         "type": "submission",
@@ -399,19 +387,17 @@ pub(super) fn safe_i64(field: &str, solution_number: u64, v: i64) -> Value {
 }
 
 /// [`safe_i64`] for unsigned fields. Only the upper bound can be exceeded.
-#[expect(clippy::single_match_else, reason = "Brief specifies match structure")]
 pub(super) fn safe_u64(field: &str, solution_number: u64, v: u64) -> Value {
-    match i64::try_from(v) {
-        Ok(n) => safe_i64(field, solution_number, n),
-        Err(_) => {
-            tracing::warn!(
-                field,
-                solution_number,
-                value = v,
-                "dashboard: integer outside the IEEE-754 safe range; serving 0"
-            );
-            Value::from(0)
-        }
+    if let Ok(n) = i64::try_from(v) {
+        safe_i64(field, solution_number, n)
+    } else {
+        tracing::warn!(
+            field,
+            solution_number,
+            value = v,
+            "dashboard: integer outside the IEEE-754 safe range; serving 0"
+        );
+        Value::from(0)
     }
 }
 

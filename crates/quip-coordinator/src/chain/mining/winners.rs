@@ -303,7 +303,8 @@ mod tests {
             let decoded = ParticipationRecordScale::decode(&mut &bytes[..]).expect("ok");
             assert_eq!(decoded.kind, kind);
         }
-        assert!(HardwareFilter::parse(&["tpu"]).is_err());
+        let err = HardwareFilter::parse(&["tpu"]).unwrap_err();
+        assert!(err.contains("tpu"), "{err}");
     }
 
     #[test]

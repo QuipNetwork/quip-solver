@@ -146,23 +146,9 @@ pub async fn supervise_miner<G: SessionGate>(
     let start = tokio::time::Instant::now();
 
     loop {
-        // A fresh token per spawn; the session server must expect it.
-        let token = gate.expect(&entry.miner_id).await;
-
-        let mut child = match spawn_supervised_child(&entry, &token, &sock_uri, log_level) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::error!(miner = %entry.miner_id, binary = %entry.binary, error = %e, "miner spawn failed");
-                gate.retire(&entry.miner_id).await;
-                break;
-            }
+        let Some(mut child) = spawn_miner(&entry, &sock_uri, &gate, log_level).await else {
+            break;
         };
-        tracing::info!(
-            miner = %entry.miner_id,
-            binary = %entry.binary,
-            pid = %crate::observe::logging::display_option(child.id()),
-            "miner spawned"
-        );
 
         // Run until the child exits on its own or shutdown is requested.
         let exited = tokio::select! {
@@ -171,26 +157,12 @@ pub async fn supervise_miner<G: SessionGate>(
         };
 
         let Some(status) = exited else {
-            // Graceful shutdown: in-band Shutdown, wait grace, then ensure dead.
-            gate.request_shutdown(&entry.miner_id, grace_ms).await;
-            let _ = tokio::time::timeout(
-                Duration::from_millis(u64::from(grace_ms) + 500),
-                child.wait(),
-            )
-            .await;
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            shutdown_child(&gate, &entry.miner_id, grace_ms, &mut child).await;
             break;
         };
 
         let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
-        // A miner dying is never routine: exit 0 is a clean stop, anything else
-        // cost this coordinator a backend.
-        if code == 0 {
-            tracing::info!(miner = %entry.miner_id, "miner exited cleanly");
-        } else {
-            tracing::warn!(miner = %entry.miner_id, code, "miner exited");
-        }
+        log_exit(&entry.miner_id, code);
 
         #[expect(
             clippy::cast_possible_truncation,
@@ -199,37 +171,120 @@ pub async fn supervise_miner<G: SessionGate>(
         let now_ms = start.elapsed().as_millis() as u64;
         let action = tracker.on_exit(code, now_ms);
 
-        // Self-exit (crash or clean): return this miner's in-flight + staged
-        // jobs to the router. A clean exit (code 0) can still leave in-flight
-        // jobs — the Shutdown drain has a grace timeout — so reclaim regardless
-        // of code, or `inflight` leaks and any mempool order is silently lost.
-        // A miner we will not restart also leaves the router, or work keeps
-        // staging onto a queue nobody drains.
-        match action {
-            RestartAction::OnDemand => {
-                gate.reclaim(&entry.miner_id).await;
-                // Guard against a busy respawn loop on an immediate clean exit;
-                // the live loop (quip-agm) refines this to "respawn only when
-                // jobs exist". Honour stop during the wait.
-                tokio::select! {
-                    () = tokio::time::sleep(Duration::from_millis(policy.base_ms)) => {}
-                    _ = stop.changed() => break,
-                }
-            }
-            RestartAction::Backoff(delay) => {
-                gate.reclaim(&entry.miner_id).await;
-                tracing::info!(miner = %entry.miner_id, delay_ms = delay, "restarting miner after backoff");
-                tokio::select! {
-                    () = tokio::time::sleep(Duration::from_millis(delay)) => {}
-                    _ = stop.changed() => break,
-                }
-            }
-            RestartAction::Never | RestartAction::Unhealthy => {
-                gate.retire(&entry.miner_id).await;
-                tracing::warn!(miner = %entry.miner_id, code, "miner not restarting");
-                break;
-            }
+        if !reclaim_jobs(&gate, &entry.miner_id, action, code).await {
+            break;
         }
+        if !wait_before_restart(&entry.miner_id, action, policy, &mut stop).await {
+            break;
+        }
+    }
+}
+
+/// Issue a fresh session token and spawn the miner subprocess.
+///
+/// Retires the miner and returns `None` if spawning fails.
+async fn spawn_miner<G: SessionGate>(
+    entry: &LaunchEntry,
+    sock_uri: &str,
+    gate: &G,
+    log_level: LogLevel,
+) -> Option<tokio::process::Child> {
+    // A fresh token per spawn; the session server must expect it.
+    let token = gate.expect(&entry.miner_id).await;
+    let child = match spawn_supervised_child(entry, &token, sock_uri, log_level) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(miner = %entry.miner_id, binary = %entry.binary, error = %e, "miner spawn failed");
+            gate.retire(&entry.miner_id).await;
+            return None;
+        }
+    };
+    tracing::info!(
+        miner = %entry.miner_id,
+        binary = %entry.binary,
+        pid = %crate::observe::logging::display_option(child.id()),
+        "miner spawned"
+    );
+    Some(child)
+}
+
+/// Graceful shutdown: send in-band `Shutdown`, wait grace, then ensure dead.
+async fn shutdown_child<G: SessionGate>(
+    gate: &G,
+    miner_id: &str,
+    grace_ms: u32,
+    child: &mut tokio::process::Child,
+) {
+    gate.request_shutdown(miner_id, grace_ms).await;
+    let _ = tokio::time::timeout(
+        Duration::from_millis(u64::from(grace_ms) + 500),
+        child.wait(),
+    )
+    .await;
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+/// Log a child exit. A miner dying is never routine: exit 0 is a clean stop,
+/// anything else cost this coordinator a backend.
+fn log_exit(miner_id: &str, code: i32) {
+    if code == 0 {
+        tracing::info!(miner = %miner_id, "miner exited cleanly");
+    } else {
+        tracing::warn!(miner = %miner_id, code, "miner exited");
+    }
+}
+
+/// Self-exit (crash or clean): return this miner's in-flight + staged jobs to
+/// the router. A clean exit (code 0) can still leave in-flight jobs — the
+/// Shutdown drain has a grace timeout — so reclaim regardless of code, or
+/// `inflight` leaks and any mempool order is silently lost. A miner we will
+/// not restart also leaves the router, or work keeps staging onto a queue
+/// nobody drains.
+///
+/// Returns `false` when the miner is given up on.
+async fn reclaim_jobs<G: SessionGate>(
+    gate: &G,
+    miner_id: &str,
+    action: RestartAction,
+    code: i32,
+) -> bool {
+    match action {
+        RestartAction::OnDemand | RestartAction::Backoff(_) => {
+            gate.reclaim(miner_id).await;
+            true
+        }
+        RestartAction::Never | RestartAction::Unhealthy => {
+            gate.retire(miner_id).await;
+            tracing::warn!(miner = %miner_id, code, "miner not restarting");
+            false
+        }
+    }
+}
+
+/// Wait out the delay `action` asks for before the next spawn, honouring
+/// `stop` during the wait.
+///
+/// Returns `false` when shutdown is requested or `action` does not restart.
+async fn wait_before_restart(
+    miner_id: &str,
+    action: RestartAction,
+    policy: BackoffPolicy,
+    stop: &mut watch::Receiver<bool>,
+) -> bool {
+    let delay = match action {
+        // Guard against a busy respawn loop on an immediate clean exit; the
+        // live loop (quip-agm) refines this to "respawn only when jobs exist".
+        RestartAction::OnDemand => policy.base_ms,
+        RestartAction::Backoff(delay) => {
+            tracing::info!(miner = %miner_id, delay_ms = delay, "restarting miner after backoff");
+            delay
+        }
+        RestartAction::Never | RestartAction::Unhealthy => return false,
+    };
+    tokio::select! {
+        () = tokio::time::sleep(Duration::from_millis(delay)) => true,
+        _ = stop.changed() => false,
     }
 }
 
