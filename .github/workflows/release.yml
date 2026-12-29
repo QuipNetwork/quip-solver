@@ -1,0 +1,146 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+jobs:
+  coordinator:
+    name: coordinator darwin arm64
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, arm64]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.97.1
+
+      - name: Build the coordinator
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p quip-coordinator
+          mkdir -p dist
+          cp target/release/quip-coordinator dist/quip-coordinator-darwin-arm64
+          built=$(./dist/quip-coordinator-darwin-arm64 --version | awk '{print $2}')
+          want=${GITHUB_REF_NAME#v}
+          if [ "$built" != "$want" ]; then
+            echo "version skew: binary reports '$built', tag is '$want'" >&2
+            echo "bump version in crates/quip-coordinator/Cargo.toml to match" >&2
+            exit 1
+          fi
+
+      - name: Upload coordinator
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coordinator-darwin-arm64
+          path: dist/quip-coordinator-darwin-arm64
+          if-no-files-found: error
+          retention-days: 7
+
+  bundle:
+    name: darwin arm64 bundle
+    needs: [coordinator]
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/quip-solver/ci-toolchain:e0d826265035e453
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download coordinator
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coordinator-darwin-arm64
+          path: dist
+
+      - name: Bundle miners
+        run: |
+          set -euo pipefail
+          chmod +x dist/quip-coordinator-darwin-arm64
+          S=crates/quip-coordinator/tools/fetch-miners.sh
+          STAGE=bundle/quip-solver-darwin-arm64
+          mkdir -p "$STAGE"
+          cp dist/quip-coordinator-darwin-arm64 "$STAGE/quip-coordinator"
+          CPU_MINERS_TAG=$(bash "$S" --print-tag cpu)
+          METAL_MINERS_TAG=$(bash "$S" --print-tag metal)
+          DWAVE_MINERS_TAG=$(bash "$S" --print-tag dwave)
+          export CPU_MINERS_TAG METAL_MINERS_TAG DWAVE_MINERS_TAG
+          TARGETOS=darwin TARGETARCH=arm64 MINER_SET=auto bash "$S" "$STAGE"
+          {
+            echo "quip-solver-cpu ${CPU_MINERS_TAG}"
+            echo "quip-solver-metal ${METAL_MINERS_TAG}"
+            echo "quip-solver-dwave ${DWAVE_MINERS_TAG}"
+            echo "quip-solver ${GITHUB_REF_NAME}"
+          } > "${STAGE}/MANIFEST"
+          tar -czf quip-solver-darwin-arm64.tar.gz -C bundle quip-solver-darwin-arm64
+          ls -l quip-solver-darwin-arm64.tar.gz
+          cat "${STAGE}/MANIFEST"
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: darwin-bundle
+          path: quip-solver-darwin-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: GitHub release
+    needs: [bundle]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Canonical tag
+        id: gate
+        run: |
+          set -euo pipefail
+          if grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$' <<< "$GITHUB_REF_NAME"; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping the Release object for non-canonical tag $GITHUB_REF_NAME"
+          fi
+
+      - name: Download bundle
+        if: steps.gate.outputs.publish == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: darwin-bundle
+          path: dist
+
+      - name: Publish release
+        if: steps.gate.outputs.publish == 'true'
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          name: quip-solver ${{ github.ref_name }}
+          files: dist/quip-solver-darwin-arm64.tar.gz
+          fail_on_unmatched_files: true
+          generate_release_notes: true
