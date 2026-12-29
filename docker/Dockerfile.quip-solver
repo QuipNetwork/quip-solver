@@ -76,7 +76,7 @@ RUN find crates -name '*.rs' -exec touch {} + \
 # --- runtime ---
 FROM python:3.12-slim-bookworm
 
-LABEL org.opencontainers.image.source="https://gitlab.com/quip.network/quip-solver"
+LABEL org.opencontainers.image.source="https://github.com/QuipNetwork/quip-solver"
 LABEL description="quip-solver v0.3 — coordinator + CPU + D-Wave"
 
 ARG TARGETARCH

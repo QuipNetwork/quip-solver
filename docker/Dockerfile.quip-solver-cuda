@@ -57,7 +57,7 @@ RUN find crates -name '*.rs' -exec touch {} + \
 # would never be opened.
 FROM nvidia/cuda:12.9.1-base-ubuntu24.04
 
-LABEL org.opencontainers.image.source="https://gitlab.com/quip.network/quip-solver"
+LABEL org.opencontainers.image.source="https://github.com/QuipNetwork/quip-solver"
 LABEL description="quip-solver-cuda v0.3 — coordinator + CPU + D-Wave + CUDA"
 
 ARG QUIP_DOCKER_IMAGE=""

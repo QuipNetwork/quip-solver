@@ -147,7 +147,7 @@ const FAUCET_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Live faucet client over HTTPS.
 ///
-/// Speaks the contract served by `gitlab.com/quip.network/faucet`, the same one
+/// Speaks the contract served by `github.com/QuipNetwork/faucet`, the same one
 /// the v0.2 miner used: `POST {url}/request` with `{"dest": "0x…", "amount": n}`.
 pub struct HttpFaucet {
     base_url: String,
