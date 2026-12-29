@@ -1,14 +1,28 @@
 name: Toolchain image
 
+# Builds ghcr.io/quipnetwork/quip-solver/ci-toolchain from
+# .gitlab/ci-toolchain.Dockerfile. The tag is the first 16 hex digits of the
+# Dockerfile's SHA-256, and every workflow pins that tag. A change to the
+# Dockerfile needs a matching change to every pin:
+#
+#     sha256sum .gitlab/ci-toolchain.Dockerfile | cut -c1-16
+#
+# The job refuses to run when the hash and the pin disagree, and it never
+# overwrites a tag that already exists, so a tag always names one image.
+#
+# The workflows that use the image call this one and wait for it, so a pull
+# request that changes the Dockerfile builds its own tag before its jobs pull
+# it. ci.yml calls it on every push to main, so it has no push trigger of its
+# own. A second trigger would race ci.yml to build the same tag.
 on:
-  push:
-    branches: [main]
-    paths:
-      - .gitlab/ci-toolchain.Dockerfile
-      - .github/workflows/toolchain.yml
+  workflow_call:
   workflow_dispatch:
 
 permissions: {}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   ci-toolchain:
@@ -17,7 +31,7 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, amd64, docker]
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -27,15 +41,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Image metadata
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/quipnetwork/quip-solver/ci-toolchain
-          tags: |
-            type=sha,format=long
-            type=raw,value=e0d826265035e453
-            type=raw,value=latest,enable={{is_default_branch}}
+      - name: Check the image tag
+        id: pin
+        run: |
+          set -euo pipefail
+          want=$(sha256sum .gitlab/ci-toolchain.Dockerfile | cut -c1-16)
+          pinned=e0d826265035e453
+          if [ "$want" != "$pinned" ]; then
+            echo "Dockerfile hashes to $want. The workflows pin $pinned." >&2
+            exit 1
+          fi
+          echo "tag=$want" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -44,10 +60,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Skip a tag that already exists
+        id: exists
+        env:
+          TAG: ${{ steps.pin.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/quipnetwork/quip-solver/ci-toolchain:${TAG}"
+          if docker buildx imagetools inspect "$image" >/dev/null 2>&1; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "$image already exists. Nothing to build."
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Image metadata
+        if: steps.exists.outputs.present != 'true'
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/quipnetwork/quip-solver/ci-toolchain
+          tags: |
+            type=raw,value=${{ steps.pin.outputs.tag }}
+
       - name: Set up Buildx
+        if: steps.exists.outputs.present != 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build and push
+        if: steps.exists.outputs.present != 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .

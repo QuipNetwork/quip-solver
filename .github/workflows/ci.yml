@@ -7,13 +7,25 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  toolchain:
+    name: toolchain
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/toolchain.yml
+
   rust:
     name: rust
+    needs: [toolchain]
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
@@ -54,6 +66,7 @@ jobs:
 
   coordinator:
     name: coordinator
+    needs: [toolchain]
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
@@ -95,6 +108,7 @@ jobs:
 
   verify-fetch-miners:
     name: verify fetch-miners
+    needs: [toolchain]
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository

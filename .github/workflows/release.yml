@@ -7,7 +7,18 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  toolchain:
+    name: toolchain
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/toolchain.yml
+
   coordinator:
     name: coordinator darwin arm64
     if: >-
@@ -52,7 +63,7 @@ jobs:
 
   bundle:
     name: darwin arm64 bundle
-    needs: [coordinator]
+    needs: [toolchain, coordinator]
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository

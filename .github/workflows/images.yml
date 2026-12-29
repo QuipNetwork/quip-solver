@@ -13,6 +13,10 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   quip-solver:
     name: quip-solver ${{ matrix.arch }}
