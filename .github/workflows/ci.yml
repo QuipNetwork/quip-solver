@@ -64,6 +64,12 @@ jobs:
           cargo clippy --locked --workspace --exclude quip-coordinator --all-targets -- -D warnings
           cargo test --locked --workspace --exclude quip-coordinator
 
+      # The GPU runners are permanent. Files that root leaves here block the
+      # checkout of the next job that runs outside a container.
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R --reference="$GITHUB_WORKSPACE/.." "$GITHUB_WORKSPACE"
+
   coordinator:
     name: coordinator
     needs: [toolchain]
@@ -105,6 +111,12 @@ jobs:
           cargo build --locked -p quip-mock-miner
           export QUIP_MOCK_MINER_BIN="${GITHUB_WORKSPACE}/target/debug/quip-mock-miner"
           cargo test --locked -p quip-coordinator
+
+      # The GPU runners are permanent. Files that root leaves here block the
+      # checkout of the next job that runs outside a container.
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R --reference="$GITHUB_WORKSPACE/.." "$GITHUB_WORKSPACE"
 
   verify-fetch-miners:
     name: verify fetch-miners
@@ -213,3 +225,9 @@ jobs:
             exit 1
           fi
           echo "ok   every invocation uses bash"
+
+      # The GPU runners are permanent. Files that root leaves here block the
+      # checkout of the next job that runs outside a container.
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R --reference="$GITHUB_WORKSPACE/.." "$GITHUB_WORKSPACE"

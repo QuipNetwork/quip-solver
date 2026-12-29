@@ -120,6 +120,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # The GPU runners are permanent. Files that root leaves here block the
+      # checkout of the next job that runs outside a container.
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R --reference="$GITHUB_WORKSPACE/.." "$GITHUB_WORKSPACE"
+
   release:
     name: GitHub release
     needs: [bundle]
