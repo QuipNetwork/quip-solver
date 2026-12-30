@@ -1,11 +1,11 @@
 # Architecture
 
 This repository is the v0.3 mining stack for the
-[quip-validator](https://gitlab.com/quip.network/quip-validator) chain. It
+[quip-validator](https://github.com/QuipNetwork/quip-validator) chain. It
 holds the coordinator: it follows the chain, stages Ising problems, and
 submits proofs. The solver contract (the wire protocol, the consensus
 primitives, and the shared solver harness) lives in
-[quip-solver-core](https://gitlab.com/quip.network/quip-solver-core) and is
+[quip-solver-core](https://github.com/QuipNetwork/quip-solver-core) and is
 consumed from crates.io. The miners themselves live in their own repositories.
 Consensus rules live in the chain pallet. This document maps how the pieces
 fit and names the seams that keep them apart.
