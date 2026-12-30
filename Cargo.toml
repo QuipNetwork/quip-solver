@@ -54,3 +54,6 @@ all = "warn"
 tonic = "0.12"
 prost = "0.13"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "io-util", "sync"] }
+
+[patch."https://gitlab.com/quip.network/quip-solver-core.git"]
+ising-generators = { git = "https://github.com/QuipNetwork/quip-solver-core.git", tag = "v0.0.14" }
