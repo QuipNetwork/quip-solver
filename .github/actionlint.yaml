@@ -1,0 +1,8 @@
+self-hosted-runner:
+  labels:
+    - amd64
+    - arm64
+    - docker
+    - cuda
+    - macOS
+    - firecracker-large
