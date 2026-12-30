@@ -2937,7 +2937,7 @@ dependencies = [
 [[package]]
 name = "quantum-validation"
 version = "0.3.0"
-source = "git+https://gitlab.com/quip.network/quip-validator.git?rev=7754efa2bbc42cfcf60bb21af8d22b29bd30b67c#7754efa2bbc42cfcf60bb21af8d22b29bd30b67c"
+source = "git+https://github.com/QuipNetwork/quip-validator.git?rev=7754efa2bbc42cfcf60bb21af8d22b29bd30b67c#7754efa2bbc42cfcf60bb21af8d22b29bd30b67c"
 dependencies = [
  "blake3",
  "libm",
@@ -3162,7 +3162,7 @@ dependencies = [
 [[package]]
 name = "quip-transaction-crypto"
 version = "0.3.0"
-source = "git+https://gitlab.com/quip.network/quip-validator.git?rev=7754efa2bbc42cfcf60bb21af8d22b29bd30b67c#7754efa2bbc42cfcf60bb21af8d22b29bd30b67c"
+source = "git+https://github.com/QuipNetwork/quip-validator.git?rev=7754efa2bbc42cfcf60bb21af8d22b29bd30b67c#7754efa2bbc42cfcf60bb21af8d22b29bd30b67c"
 dependencies = [
  "log",
  "parity-scale-codec",
@@ -3176,7 +3176,7 @@ dependencies = [
 [[package]]
 name = "quip-transaction-crypto-core"
 version = "0.1.0"
-source = "git+https://gitlab.com/quip.network/quip-validator.git?rev=7754efa2bbc42cfcf60bb21af8d22b29bd30b67c#7754efa2bbc42cfcf60bb21af8d22b29bd30b67c"
+source = "git+https://github.com/QuipNetwork/quip-validator.git?rev=7754efa2bbc42cfcf60bb21af8d22b29bd30b67c#7754efa2bbc42cfcf60bb21af8d22b29bd30b67c"
 dependencies = [
  "bip39",
  "blake2",

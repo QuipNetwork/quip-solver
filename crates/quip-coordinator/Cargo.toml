@@ -17,8 +17,8 @@ bytes = "1"
 rayon = "1.10"
 quip-proto = "0.0.2-rc3"
 quip-protocol = "0.0.2-rc3"
-quantum-validation = { git = "https://gitlab.com/quip.network/quip-validator.git", rev = "7754efa2bbc42cfcf60bb21af8d22b29bd30b67c", version = ">=0.3.0" }
-quip-transaction-crypto = { git = "https://gitlab.com/quip.network/quip-validator.git", rev = "7754efa2bbc42cfcf60bb21af8d22b29bd30b67c", version = ">=0.3.0" }
+quantum-validation = { git = "https://github.com/QuipNetwork/quip-validator.git", rev = "7754efa2bbc42cfcf60bb21af8d22b29bd30b67c", version = ">=0.3.0" }
+quip-transaction-crypto = { git = "https://github.com/QuipNetwork/quip-validator.git", rev = "7754efa2bbc42cfcf60bb21af8d22b29bd30b67c", version = ">=0.3.0" }
 parity-scale-codec = { version = "3.7.5", default-features = false, features = ["derive", "std"] }
 sp-core = { git = "https://github.com/QuipNetwork/polkadot-sdk.git", rev = "30810786a6610de8798594bbc5d4f00670744c6d", default-features = false, features = ["std"] }
 blake2 = "0.10"
@@ -74,9 +74,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 tempfile = "3"
-quantum-validation = { git = "https://gitlab.com/quip.network/quip-validator.git", rev = "7754efa2bbc42cfcf60bb21af8d22b29bd30b67c", version = ">=0.3.0" }
-quip-transaction-crypto = { git = "https://gitlab.com/quip.network/quip-validator.git", rev = "7754efa2bbc42cfcf60bb21af8d22b29bd30b67c", version = ">=0.3.0" }
-quip-transaction-crypto-core = { git = "https://gitlab.com/quip.network/quip-validator.git", rev = "7754efa2bbc42cfcf60bb21af8d22b29bd30b67c", version = ">=0.1.0" }
+quantum-validation = { git = "https://github.com/QuipNetwork/quip-validator.git", rev = "7754efa2bbc42cfcf60bb21af8d22b29bd30b67c", version = ">=0.3.0" }
+quip-transaction-crypto = { git = "https://github.com/QuipNetwork/quip-validator.git", rev = "7754efa2bbc42cfcf60bb21af8d22b29bd30b67c", version = ">=0.3.0" }
+quip-transaction-crypto-core = { git = "https://github.com/QuipNetwork/quip-validator.git", rev = "7754efa2bbc42cfcf60bb21af8d22b29bd30b67c", version = ">=0.1.0" }
 quip-protocol = "0.0.2-rc3"
 quip-proto = "0.0.2-rc3"
 sp-core = { git = "https://github.com/QuipNetwork/polkadot-sdk.git", rev = "30810786a6610de8798594bbc5d4f00670744c6d", default-features = false, features = ["std"] }
