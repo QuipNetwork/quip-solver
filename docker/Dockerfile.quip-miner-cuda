@@ -34,7 +34,7 @@ RUN cargo build --release -p quip-coordinator
 # would never be opened.
 FROM nvidia/cuda:12.9.1-base-ubuntu24.04
 
-LABEL org.opencontainers.image.source="https://gitlab.com/quip.network/quip-miner"
+LABEL org.opencontainers.image.source="https://github.com/QuipNetwork/quip-miner"
 LABEL description="quip-miner-cuda v0.3 — coordinator + CPU + D-Wave + CUDA"
 
 ARG QUIP_DOCKER_IMAGE=""
@@ -82,7 +82,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
     && python3 -m venv /opt/venv \
     && DWAVE_TAG="$(bash /usr/local/bin/fetch-miners.sh --print-tag dwave)" \
     && /opt/venv/bin/pip install --no-cache-dir \
-       "quip-miner-dwave @ git+https://gitlab.com/quip.network/quip-miner-dwave.git@${DWAVE_TAG}" \
+       "quip-miner-dwave @ git+https://github.com/QuipNetwork/quip-miner-dwave.git@${DWAVE_TAG}" \
     && apt-get purge -y git \
     && apt-get autoremove -y --purge \
     && rm -rf /root/.cache /var/lib/apt/lists/*

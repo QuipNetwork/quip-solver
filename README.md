@@ -3,7 +3,7 @@
 > **Experimental software.** Use at your own risk. No production warranties.
 
 The v0.3 mining stack for the
-[quip-validator](https://gitlab.com/quip.network/quip-validator) Substrate
+[quip-validator](https://github.com/QuipNetwork/quip-validator) Substrate
 chain. A coordinator follows the chain head and stages Ising problems for the
 miner subprocesses; when a solution clears the difficulty gate, the coordinator
 submits a `QuantumPow.submit_proof` extrinsic. The miners run simulated
@@ -13,7 +13,7 @@ D-Wave hardware.
 This is a Rust workspace. The coordinator and the chain integration are Rust.
 The solver contract — the wire protocol, the consensus primitives, and the
 shared solver harness — lives in
-[quip-solver-core](https://gitlab.com/quip.network/quip-solver-core) and is
+[quip-solver-core](https://github.com/QuipNetwork/quip-solver-core) and is
 consumed from crates.io. The miner binaries ship from their own repositories.
 
 ## Repository layout
@@ -50,7 +50,7 @@ the driver's forward-compatible PTX JIT.
 
 The solver contract — the wire protocol, the `Sampler` trait, handshake,
 credits, cancel, and exit codes — is specified in the
-[quip-solver-core](https://gitlab.com/quip.network/quip-solver-core)
+[quip-solver-core](https://github.com/QuipNetwork/quip-solver-core)
 repository (`SPEC.md`).
 
 ## Build and run
@@ -94,7 +94,7 @@ offline. Three milestones:
   `JobProposed` event, storage-reads `JobOrders(order_id)`, and builds a Job.
 
 Start a local devnet from the chain repo
-([quip-validator](https://gitlab.com/quip.network/quip-validator)) with
+([quip-validator](https://github.com/QuipNetwork/quip-validator)) with
 `make local-3-node` or `docker compose up`. Both publish node RPC on
 `ws://127.0.0.1:9944`. Then run:
 

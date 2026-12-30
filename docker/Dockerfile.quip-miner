@@ -30,7 +30,7 @@ COPY crates/quip-coordinator/tools/fetch-miners.sh /tmp/fetch-miners.sh
 RUN python -m venv /opt/venv \
     && DWAVE_TAG="$(bash /tmp/fetch-miners.sh --print-tag dwave)" \
     && /opt/venv/bin/pip install --no-cache-dir \
-       "quip-miner-dwave @ git+https://gitlab.com/quip.network/quip-miner-dwave.git@${DWAVE_TAG}"
+       "quip-miner-dwave @ git+https://github.com/QuipNetwork/quip-miner-dwave.git@${DWAVE_TAG}"
 
 WORKDIR /src
 
@@ -62,7 +62,7 @@ RUN find crates -name '*.rs' -exec touch {} + \
 # --- runtime ---
 FROM python:3.12-slim-bookworm
 
-LABEL org.opencontainers.image.source="https://gitlab.com/quip.network/quip-miner"
+LABEL org.opencontainers.image.source="https://github.com/QuipNetwork/quip-miner"
 LABEL description="quip-miner v0.3 — coordinator + CPU + D-Wave"
 
 ARG TARGETARCH
