@@ -2,39 +2,232 @@ name: CI
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main]
   pull_request:
-    branches: [ main, master ]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  tests:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.10", "3.11"]
+  toolchain:
+    name: toolchain
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/toolchain.yml
 
+  rust:
+    name: rust
+    needs: [toolchain]
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/quip-solver/ci-toolchain:e0d826265035e453
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: ${{ matrix.python-version }}
-          cache: 'pip'
-          cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
+          persist-credentials: false
 
-      - name: Upgrade pip tooling
-        run: python -m pip install -U pip setuptools wheel
+      - name: Cargo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+            target
+          key: cargo-rust-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-rust-
 
-      - name: Install dependencies
+      - name: Format, lint, and test
         run: |
-          python -m pip install -r requirements.txt
-          python -m pip install -r requirements-dev.txt
+          set -euo pipefail
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --exclude quip-coordinator --all-targets -- -D warnings
+          cargo test --locked --workspace --exclude quip-coordinator
 
-      - name: Run tests
-        run: pytest -q
+      # The GPU runners are permanent. Files that root leaves here block the
+      # checkout of the next job that runs outside a container.
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R --reference="$GITHUB_WORKSPACE/.." "$GITHUB_WORKSPACE"
 
+  coordinator:
+    name: coordinator
+    needs: [toolchain]
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/quip-solver/ci-toolchain:e0d826265035e453
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cargo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+            target
+          key: cargo-coordinator-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-coordinator-
+
+      - name: Lint and test the coordinator
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p quip-coordinator --all-targets -- -D warnings
+          cargo build --locked -p quip-mock-miner
+          export QUIP_MOCK_MINER_BIN="${GITHUB_WORKSPACE}/target/debug/quip-mock-miner"
+          cargo test --locked -p quip-coordinator
+
+      # The GPU runners are permanent. Files that root leaves here block the
+      # checkout of the next job that runs outside a container.
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R --reference="$GITHUB_WORKSPACE/.." "$GITHUB_WORKSPACE"
+
+  verify-fetch-miners:
+    name: verify fetch-miners
+    needs: [toolchain]
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/quipnetwork/quip-solver/ci-toolchain:e0d826265035e453
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint and dry-run fetch-miners.sh
+        run: |
+          set -eu
+          S=crates/quip-coordinator/tools/fetch-miners.sh
+          shellcheck "$S"
+          echo "--- MINER_SET=cpu ---"
+          out=$(DRY_RUN=1 MINER_SET=cpu bash "$S")
+          echo "$out"
+          grep -q 'quip-cpu-sa' <<< "$out"
+          grep -q 'quip-cpu-gibbs' <<< "$out"
+          grep -q 'quip-cpu-sb-' <<< "$out"
+          if grep -q 'quip-cuda' <<< "$out"; then echo "ERROR: cpu set pulled cuda"; exit 1; fi
+          echo "--- cpu: production required ---"
+          for b in sa gibbs sb; do
+            grep -q "would fetch (required): quip-cpu-${b}-" <<< "$out" ||
+              { echo "ERROR: quip-cpu-${b} is not required"; exit 1; }
+          done
+          check_selected() {
+            hw=$1
+            plan=$2
+            tag=$(bash "$S" --print-tag "$hw")
+            assets=$(wget -q -O - "https://gitlab.com/api/v4/projects/quip.network%2Fquip-solver-${hw}/releases/${tag}" |
+              grep -o '"name":"quip-[^"]*-linux-amd64"' | sed 's/^"name":"\(.*\)"$/\1/' | grep -v "^quip-${hw}-bench-")
+            [ -n "$assets" ] || { echo "ERROR: no linux-amd64 assets listed for quip-solver-${hw} ${tag}"; exit 1; }
+            for a in $assets; do
+              grep -qE "would fetch \\((required|optional)\\): ${a} " <<< "$plan" ||
+                { echo "ERROR: ${a} in release ${tag} is not selected"; exit 1; }
+            done
+            echo "ok   every linux-amd64 ${hw} asset of ${tag} is selected"
+          }
+          check_selected cpu "$out"
+          echo "--- MINER_SET=cpu-cuda ---"
+          out=$(DRY_RUN=1 MINER_SET=cpu-cuda bash "$S")
+          echo "$out"
+          grep -q 'quip-cpu-sa' <<< "$out"
+          grep -q 'quip-cuda-sa' <<< "$out"
+          check_selected cpu "$out"
+          check_selected cuda "$out"
+          for b in sa gibbs msa; do
+            grep -q "would fetch (required): quip-cuda-${b}-" <<< "$out" ||
+              { echo "ERROR: quip-cuda-${b} is not required"; exit 1; }
+          done
+          if grep -q 'quip-cpu-bench\|quip-cuda-bench' <<< "$out"; then echo "ERROR: bench selected"; exit 1; fi
+          echo "--- clean-name (saved as quip-cpu-sa, not -amd64) ---"
+          grep -qE '\-> [^ ]+/quip-cpu-sa ' <<< "$out"
+          echo "--- TARGETOS=darwin (native macOS) ---"
+          out=$(DRY_RUN=1 TARGETOS=darwin TARGETARCH=arm64 MINER_SET=auto bash "$S")
+          echo "$out"
+          grep -q 'quip-metal-sa-darwin-arm64' <<< "$out"
+          grep -q 'would fetch (optional): quip-metal-msa-darwin-arm64' <<< "$out" ||
+            { echo "ERROR: quip-metal-msa not selected as optional"; exit 1; }
+          grep -q 'quip-cpu-sa-darwin-arm64' <<< "$out"
+          grep -q 'would fetch (optional): quip-cpu-otsuka-darwin-arm64' <<< "$out" ||
+            { echo "ERROR: darwin does not select quip-cpu-otsuka"; exit 1; }
+          grep -q 'would fetch (optional): quip-metal-otsuka-darwin-arm64' <<< "$out" ||
+            { echo "ERROR: darwin does not select quip-metal-otsuka"; exit 1; }
+          grep -q 'quip-dwave-qa-darwin-arm64' <<< "$out"
+          if grep -q 'pip install' <<< "$out"; then
+            echo "ERROR: darwin must fetch the dwave binary, not print a pip line"
+            exit 1
+          fi
+          if grep -q 'quip-cuda' <<< "$out"; then echo "ERROR: darwin pulled cuda"; exit 1; fi
+          echo "--- pins resolve to real releases ---"
+          for m in cpu cuda metal dwave; do
+            tag=$(bash "$S" --print-tag "$m")
+            url="https://gitlab.com/api/v4/projects/quip.network%2Fquip-solver-${m}/releases/${tag}"
+            if wget -q -O /dev/null "$url"; then
+              echo "ok   quip-solver-${m} ${tag}"
+            else
+              echo "ERROR: quip-solver-${m} has no release ${tag}" >&2
+              exit 1
+            fi
+          done
+          if bash "$S" --print-tag nonsense 2>/dev/null; then
+            echo "ERROR: --print-tag accepted an unknown miner"
+            exit 1
+          fi
+          echo "--- Dockerfiles call the script with bash ---"
+          bad=$(grep -n 'fetch-miners\.sh' docker/Dockerfile.* | grep -v bash | grep -v COPY | grep -v '#' || true)
+          if [ -n "$bad" ]; then
+            echo "$bad"
+            echo "ERROR: fetch-miners.sh must be invoked with bash, not sh" >&2
+            exit 1
+          fi
+          echo "ok   every invocation uses bash"
+
+      # The GPU runners are permanent. Files that root leaves here block the
+      # checkout of the next job that runs outside a container.
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R --reference="$GITHUB_WORKSPACE/.." "$GITHUB_WORKSPACE"
