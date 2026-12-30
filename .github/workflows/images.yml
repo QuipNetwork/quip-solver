@@ -1,0 +1,223 @@
+name: Images
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      push:
+        description: Push the images
+        type: boolean
+        default: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  quip-solver:
+    name: quip-solver ${{ matrix.arch }}
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: [self-hosted, linux, amd64, docker]
+          - arch: arm64
+            platform: linux/arm64
+            runner: firecracker-large
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Channel
+        id: channel
+        run: |
+          set -eu
+          miners=beta
+          if grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$GITHUB_REF_NAME"; then
+            miners=stable
+          fi
+          echo "miners=$miners" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "ref=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/quipnetwork/quip-solver/v0.3/quip-solver
+          tags: |
+            type=raw,value=${{ steps.channel.outputs.ref }}-${{ matrix.arch }}
+
+      - name: Log in to GHCR
+        if: github.ref_type == 'tag' || inputs.push
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile.quip-solver
+          platforms: ${{ matrix.platform }}
+          push: ${{ github.ref_type == 'tag' || inputs.push }}
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            TARGETARCH=${{ matrix.arch }}
+            QUIP_DOCKER_IMAGE=ghcr.io/quipnetwork/quip-solver/v0.3/quip-solver:${{ steps.channel.outputs.ref }}
+            MINERS_CHANNEL=${{ steps.channel.outputs.miners }}
+
+      - name: Record digest
+        if: github.ref_type == 'tag' || inputs.push
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/digest"
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/digest/digest.txt"
+
+      - name: Upload digest
+        if: github.ref_type == 'tag' || inputs.push
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quip-solver-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digest/digest.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  quip-solver-cuda:
+    name: quip-solver-cuda
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, amd64, docker, cuda]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tags
+        id: tags
+        run: |
+          set -eu
+          image=ghcr.io/quipnetwork/quip-solver/v0.3/quip-solver-cuda
+          miners=beta
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            ref="$GITHUB_REF_NAME"
+          else
+            ref="$GITHUB_SHA"
+          fi
+          list="${image}:${ref}"
+          if grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$GITHUB_REF_NAME"; then
+            miners=stable
+            list="${list},${image}:beta,${image}:stable,${image}:latest"
+          elif grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+$' <<< "$GITHUB_REF_NAME"; then
+            list="${list},${image}:beta"
+          fi
+          {
+            echo "miners=$miners"
+            echo "ref=$ref"
+            echo "list=$list"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        if: github.ref_type == 'tag' || inputs.push
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile.quip-solver-cuda
+          platforms: linux/amd64
+          push: ${{ github.ref_type == 'tag' || inputs.push }}
+          provenance: false
+          sbom: false
+          tags: ${{ steps.tags.outputs.list }}
+          build-args: |
+            QUIP_DOCKER_IMAGE=ghcr.io/quipnetwork/quip-solver/v0.3/quip-solver-cuda:${{ steps.tags.outputs.ref }}
+            MINERS_CHANNEL=${{ steps.tags.outputs.miners }}
+
+  manifest:
+    name: quip-solver manifest
+    needs: [quip-solver]
+    if: >-
+      (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.push)) &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: quip-solver-*
+          path: digests
+          merge-multiple: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Publish the multi-arch image
+        run: |
+          set -eu
+          image=ghcr.io/quipnetwork/quip-solver/v0.3/quip-solver
+          amd=$(tr -d '[:space:]' < digests/quip-solver-amd64/digest.txt)
+          arm=$(tr -d '[:space:]' < digests/quip-solver-arm64/digest.txt)
+          set -- -t "${image}:${GITHUB_REF_NAME}"
+          if grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$GITHUB_REF_NAME"; then
+            set -- "$@" -t "${image}:beta" -t "${image}:stable" -t "${image}:latest"
+          elif grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+$' <<< "$GITHUB_REF_NAME"; then
+            set -- "$@" -t "${image}:beta"
+          fi
+          docker buildx imagetools create "$@" "${image}@${amd}" "${image}@${arm}"
