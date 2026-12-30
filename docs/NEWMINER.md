@@ -9,7 +9,7 @@ miner protocol to the coordinator. You can add one two ways:
   shape the D-Wave miner uses from Python.
 
 Both shapes are specified and documented in the
-[quip-solver-core](https://gitlab.com/quip.network/quip-solver-core)
+[quip-solver-core](https://github.com/QuipNetwork/quip-solver-core)
 repository: `SPEC.md` is the contract, the crate README covers the Rust
 `Sampler` path, and `examples/` holds a conformant mock solver in Rust, C++,
 Python, and TypeScript. Depend on `quip-solver-core = "0.0.17"` from crates.io
