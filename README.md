@@ -87,18 +87,19 @@ cargo test --workspace
 
 The Linux test jobs `rust`, `coordinator`, and `verify-fetch-miners` run on a
 toolchain image that `.gitlab/ci-toolchain.Dockerfile` defines. The image
-holds Rust 1.97.1 with clippy and rustfmt, and shellcheck. The jobs pull the
-image by the digest in the `TOOLCHAIN_IMAGE` variable of `.gitlab-ci.yml`.
+holds Rust 1.97.1 with clippy and rustfmt, and shellcheck. GitHub Actions
+pulls `ghcr.io/quipnetwork/quip-solver/ci-toolchain:e0d826265035e453`.
+That tag is the first 16 hex characters of the SHA-256 of
+`.gitlab/ci-toolchain.Dockerfile`.
 
-The `build-toolchain-image` job builds the image with kaniko and pushes it to
-`$CI_REGISTRY_IMAGE/ci-toolchain:<short-sha>`. The job runs automatically on a
-branch push that changes the Dockerfile. To rebuild from an unchanged
-Dockerfile, run the job by hand from the pipeline page. The job log ends with a
-`TOOLCHAIN_IMAGE=...` line. Copy that line into `.gitlab-ci.yml` in a new
-commit. The jobs use the old image until that commit.
+The toolchain workflow builds that image and pushes the same tag and
+`ghcr.io/quipnetwork/quip-solver/ci-toolchain:<git-sha>`. It runs on a push
+that changes the Dockerfile, and from the Actions page otherwise. A push to
+`main` also moves the `latest` tag. Test jobs stay on the content tag.
 
 When `rust-toolchain.toml` changes the Rust version, change the `FROM` line of
-the Dockerfile in the same merge request, and then update the digest.
+the Dockerfile in the same merge request, recompute the content tag, and
+update the workflow files that pull it.
 
 ### Live devnet integration tests
 
@@ -112,8 +113,9 @@ offline. Three milestones:
 - **M2, proof submit:** register `//Alice`, solve the PoW Ising locally, and
   submit a `QuantumPow.submit_proof` extrinsic. Assert on-chain acceptance.
 - **M3, mempool decode:** propose a `QuantumComputeMempool` job order, then
-  confirm `fetch_mempool_orders` discovers its `order_id` from the head-block
-  `JobProposed` event, storage-reads `JobOrders(order_id)`, and builds a Job.
+  confirm `fetch_open_order_ids` lists its `order_id`,
+  `fetch_mempool_orders_by_id` storage-reads `JobOrders(order_id)`, and the
+  client builds a Job.
 
 Start a local devnet from the chain repo
 ([quip-validator](https://github.com/QuipNetwork/quip-validator)) with

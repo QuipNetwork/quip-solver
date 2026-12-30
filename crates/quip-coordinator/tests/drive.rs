@@ -52,6 +52,8 @@ async fn drives_two_entry_list_end_to_end() {
             heartbeat_s: 15,
             reconnect_window_s: 60,
             backend_toml: String::new(),
+            beta_range: None,
+            beta_schedule: 0,
         },
     };
 
@@ -124,6 +126,8 @@ async fn drives_leases_end_to_end() {
             heartbeat_s: 15,
             reconnect_window_s: 60,
             backend_toml: String::new(),
+            beta_range: None,
+            beta_schedule: 0,
         },
     };
     let report = quip_coordinator::app::local_env::run_drive(DriveManyParams {
@@ -223,6 +227,8 @@ async fn deep_credit_pool_does_not_deadlock_the_session() {
             heartbeat_s: 15,
             reconnect_window_s: 60,
             backend_toml: String::new(),
+            beta_range: None,
+            beta_schedule: 0,
         },
     };
 

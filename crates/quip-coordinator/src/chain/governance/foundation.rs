@@ -16,8 +16,7 @@ use crate::chain::codec::extrinsic::{
     registered_topologies_storage_key,
 };
 use crate::chain::codec::scale_types::{FoundationVotesScale, WeightScale};
-use crate::chain::governance::seed::SeedParams;
-use crate::chain::governance::set_family::FamilyOutcome;
+use crate::chain::governance::common::{FamilyOutcome, SeedParams};
 use crate::chain::ChainError;
 use crate::types::hex::{hex_decode, hex_encode};
 use parity_scale_codec::Decode;

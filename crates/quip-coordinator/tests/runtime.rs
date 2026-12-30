@@ -142,6 +142,7 @@ fn chain_env_params() -> ChainEnvParams {
         descriptor_filed: Arc::new(AtomicBool::new(false)),
         miner_registered: Arc::new(AtomicBool::new(false)),
         solver_registered: Arc::new(AtomicBool::new(false)),
+        mempool_enabled: true,
     }
 }
 
@@ -260,12 +261,12 @@ fn due_candidate() -> quip_coordinator::coordinator::round::stash::Candidate {
 /// Poll `check` every `every_ms` until it holds or `polls` attempts pass.
 async fn wait_until(polls: usize, every_ms: u64, mut check: impl AsyncFnMut() -> bool) -> bool {
     for _ in 0..polls {
-        tokio::time::sleep(Duration::from_millis(every_ms)).await;
         if check().await {
             return true;
         }
+        tokio::time::sleep(Duration::from_millis(every_ms)).await;
     }
-    false
+    check().await
 }
 
 fn new_generation_staged(st: &CoordinatorState, generation: u64) -> usize {
@@ -452,7 +453,7 @@ impl Feeder {
 ///
 /// A per-salt miner is topped up to `buffer_depth` with one salt recorded per
 /// job. A lease miner gets disjoint salt ranges that carry their own salts.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_stages_per_salt_jobs_and_leases_from_the_identity() {
     const IDENTITY: [u8; 32] = [0x11; 32];
     const ACCOUNT: [u8; 32] = [0x22; 32];
@@ -536,7 +537,7 @@ async fn feeder_stages_per_salt_jobs_and_leases_from_the_identity() {
 /// Registration sits between funding and requirements. A coordinator that
 /// cannot register must not mine: the pallet rejects every proof from an
 /// unregistered account, and the account still pays for each attempt.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_registers_once_and_holds_off_mining_until_it_succeeds() {
     let chain = FakeChain::new(ising_snapshot(), None);
     chain.set_registration_result(Err(quip_coordinator::chain::ChainError::Unavailable(
@@ -571,7 +572,7 @@ async fn feeder_registers_once_and_holds_off_mining_until_it_succeeds() {
     f.stop().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_grows_window_for_drainer_and_holds_floor_for_idle() {
     // Floor of 2; the fast miner drains a fixed ~8/interval so its adaptive
     // window converges to ~2x that (headroom), well above the floor. The idle
@@ -622,7 +623,7 @@ async fn feeder_grows_window_for_drainer_and_holds_floor_for_idle() {
 /// refresh: the feeder stops the dead generation, pushes the new round's
 /// `Topology` and `SetTarget`, and only then stages jobs of the new
 /// generation. Same topology hash and same gates still require that push.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_sends_requirements_before_staging_each_round() {
     let mut f = Feeder::spawn_with_outbound(
         FakeChain::new(snapshot_with_head([1u8; 32]), None),
@@ -667,7 +668,7 @@ async fn feeder_sends_requirements_before_staging_each_round() {
 /// A proof in the pool that clears the round stops the miners: the current
 /// generation is cancelled and nothing is staged until the block that
 /// includes the proof arrives. That block's hash is the next root.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_stops_on_a_clearing_pending_proof_and_mines_the_new_root() {
     use quip_coordinator::types::hex::hex_encode;
 
@@ -706,7 +707,7 @@ async fn feeder_stops_on_a_clearing_pending_proof_and_mines_the_new_root() {
 /// The pending proof leaves the pool and no qblock follows: the round
 /// resumes on the same root with a fresh generation, and a resubmission of
 /// the same proof does not stop it again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_resumes_when_the_pending_proof_leaves_the_pool_without_a_qblock() {
     let mut f = Feeder::spawn_with_outbound(
         FakeChain::new(snapshot_with_head([1u8; 32]), None),
@@ -745,7 +746,7 @@ async fn feeder_resumes_when_the_pending_proof_leaves_the_pool_without_a_qblock(
 }
 
 /// The proof stays pending but two blocks pass with no qblock: resume.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_resumes_after_two_blocks_when_the_pending_proof_never_lands() {
     let mut f = Feeder::spawn_with_outbound(
         FakeChain::new(snapshot_with_head([1u8; 32]), None),
@@ -776,7 +777,7 @@ async fn feeder_resumes_after_two_blocks_when_the_pending_proof_never_lands() {
 }
 
 /// A pending proof derived from another root is not this round's win.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_ignores_a_pending_proof_for_another_round() {
     let mut f = Feeder::spawn_with_outbound(
         FakeChain::new(snapshot_with_head([1u8; 32]), None),
@@ -800,7 +801,7 @@ async fn feeder_ignores_a_pending_proof_for_another_round() {
 /// only at process start. A mid-run funding failure must not exit: it holds
 /// off staging the new generation and retries. Startup still exits 64; this
 /// path must not.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_re_checks_readiness_each_round_and_holds_off_when_underfunded() {
     let f = Feeder::spawn(
         FakeChain::new(snapshot_with_head([1u8; 32]), None),
@@ -860,7 +861,7 @@ async fn feeder_re_checks_readiness_each_round_and_holds_off_when_underfunded() 
 /// A job already dispatched under the dead generation is dropped from
 /// in-flight on reseed. A late `Result` cannot be scored or submitted, and the
 /// job is not re-queued into the new round.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_drops_dead_generation_inflight_and_does_not_submit_it() {
     let f = Feeder::spawn(
         FakeChain::new(snapshot_with_head([1u8; 32]), None),
@@ -912,9 +913,11 @@ async fn feeder_drops_dead_generation_inflight_and_does_not_submit_it() {
 /// it keeps failing. A failure is retried once per round, not once per poll.
 /// Once registered, the feeder stages an open order exactly once as a
 /// generation-0 job, however many blocks it sees.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_registers_as_solver_once_per_round_and_stages_each_order_once() {
     let chain = FakeChain::new(ising_snapshot(), Some(mempool_order()));
+    // This account is the only registered solver, so the feeder is assigned the order.
+    chain.set_solver_accounts(vec![[0u8; 32]]);
     chain.set_solver_registration_result(Err(quip_coordinator::chain::ChainError::Unavailable(
         "rpc down".into(),
     )));
@@ -971,7 +974,7 @@ async fn feeder_registers_as_solver_once_per_round_and_stages_each_order_once() 
 /// credits (or any miner that is down) must not be recorded as a participant.
 /// Two rounds on the same minted qblock send one participate call, and a new
 /// qblock sends another.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_declares_participation_once_per_qblock_after_a_result() {
     let chain = FakeChain::new(snapshot_with_head([1u8; 32]), None);
     chain.set_qblock_id(Some(10));
@@ -1012,7 +1015,7 @@ async fn feeder_declares_participation_once_per_qblock_after_a_result() {
 }
 
 /// A pending win must not erase participation owed for the stopped round.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_declares_participation_for_a_round_stopped_by_a_pending_win() {
     let chain = FakeChain::new(snapshot_with_head([1u8; 32]), None);
     chain.set_qblock_id(Some(10));
@@ -1036,7 +1039,7 @@ async fn feeder_declares_participation_for_a_round_stopped_by_a_pending_win() {
 }
 
 /// Pallet participation errors must not hold off mining.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_keeps_mining_when_participation_pallet_errors() {
     use quip_coordinator::chain::ParticipationOutcome;
 
@@ -1075,7 +1078,7 @@ async fn feeder_keeps_mining_when_participation_pallet_errors() {
 }
 
 /// Two rounds in one process file the descriptor once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_files_descriptor_once_across_two_rounds() {
     let chain = FakeChain::new(snapshot_with_head([1u8; 32]), None);
     chain.set_qblock_id(Some(10));
@@ -1104,7 +1107,7 @@ async fn feeder_files_descriptor_once_across_two_rounds() {
 }
 
 /// Missing `[miner].node_name` files the SS58 address and starts mining.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_reaches_mining_when_node_name_is_missing() {
     let chain = FakeChain::new(snapshot_with_head([1u8; 32]), None);
     chain.set_qblock_id(Some(10));
@@ -1135,7 +1138,7 @@ async fn feeder_reaches_mining_when_node_name_is_missing() {
 }
 
 /// Transient descriptor or participation errors must not hold off mining.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_keeps_mining_when_descriptor_or_participation_is_transient() {
     let chain = FakeChain::new(snapshot_with_head([1u8; 32]), None);
     chain.set_qblock_id(Some(10));
@@ -1172,7 +1175,7 @@ async fn feeder_keeps_mining_when_descriptor_or_participation_is_transient() {
 }
 
 /// Pallet rejection of the descriptor must not hold off mining.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_keeps_mining_when_descriptor_is_rejected() {
     let chain = FakeChain::new(snapshot_with_head([1u8; 32]), None);
     chain.set_qblock_id(Some(10));
@@ -1206,7 +1209,7 @@ async fn feeder_keeps_mining_when_descriptor_is_rejected() {
 /// was stashed under. While the ceiling admits only two of its three rows the
 /// chain would reject it for want of solutions, so the feeder has to hold it;
 /// once the ceiling eases to admit all three, it submits.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_holds_a_stashed_candidate_until_the_live_difficulty_admits_it() {
     let f = Feeder::spawn(
         FakeChain::new(gated_snapshot(-1500), None),
@@ -1274,7 +1277,7 @@ async fn feeder_holds_a_stashed_candidate_until_the_live_difficulty_admits_it() 
 /// it, one block after the head it was sent at. With the lead, the feeder
 /// sends a held candidate at the head whose *next* block admits it, even though
 /// the head's own (live) ceiling still refuses it; one block earlier it holds.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_sends_a_held_candidate_one_block_before_its_viability_block() {
     use quip_coordinator::coordinator::round::decay::{DecayAlgorithm, DecayModel, EnergyCurve};
 
@@ -1351,7 +1354,7 @@ async fn feeder_sends_a_held_candidate_one_block_before_its_viability_block() {
 /// projection on the poll that reports the new spec version (continuous at
 /// 118, gated at 119), keeps the stashed candidate, and reprojects it. At 120
 /// the gate follows the council's `TargetProofBlocksOverride`.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feeder_switches_the_decay_projection_when_the_runtime_upgrades() {
     use quip_coordinator::coordinator::round::decay::{DecayAlgorithm, DecayModel, EnergyCurve};
 
@@ -1463,6 +1466,8 @@ async fn viability_after(
 #[tokio::test]
 async fn runtime_submits_a_lease_winner_answers_an_order_and_shuts_down_clean() {
     let chain = Arc::new(FakeChain::new(ising_snapshot(), Some(mempool_order())));
+    // This account is the only registered solver, so the feeder is assigned the order.
+    chain.set_solver_accounts(vec![[0u8; 32]]);
     let params = RuntimeParams {
         max_submit_attempts: 5,
         sock_path: format!("/tmp/quip-rt-{}.sock", std::process::id()),
@@ -1488,6 +1493,8 @@ async fn runtime_submits_a_lease_winner_answers_an_order_and_shuts_down_clean() 
             heartbeat_s: 15,
             reconnect_window_s: 60,
             backend_toml: String::new(),
+            beta_range: None,
+            beta_schedule: 0,
         },
     };
     let (trigger_tx, trigger_rx) = oneshot::channel::<()>();
@@ -1630,6 +1637,8 @@ async fn mock_miner_calibrates_then_mines() {
             heartbeat_s: 15,
             reconnect_window_s: 60,
             backend_toml: String::new(),
+            beta_range: None,
+            beta_schedule: 0,
         },
     };
     let (trigger_tx, trigger_rx) = oneshot::channel::<()>();

@@ -33,8 +33,18 @@ version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0"
 dependencies = [
- "crypto-common",
+ "crypto-common 0.1.6",
  "generic-array",
+]
+
+[[package]]
+name = "aead"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
+dependencies = [
+ "crypto-common 0.2.2",
+ "inout",
 ]
 
 [[package]]
@@ -129,6 +139,19 @@ name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+
+[[package]]
+name = "argon2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c"
+dependencies = [
+ "base64ct",
+ "blake2 0.11.0",
+ "cpufeatures 0.3.0",
+ "password-hash 0.6.1",
+ "zeroize",
+]
 
 [[package]]
 name = "ark-bls12-377"
@@ -629,7 +652,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "binary-merkle-tree"
 version = "16.1.2"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "hash-db",
  "log",
@@ -692,6 +715,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "blake2"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f"
+dependencies = [
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "blake2b_simd"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -732,6 +764,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
 dependencies = [
  "generic-array",
+]
+
+[[package]]
+name = "block-buffer"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
+dependencies = [
+ "hybrid-array",
 ]
 
 [[package]]
@@ -815,8 +856,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d524456ba66e72eb8b115ff89e01e497f8e6d11d78b70b1aa13c0fbd97540a81"
 dependencies = [
  "cfg-if",
+ "cipher",
  "cpufeatures 0.3.0",
  "rand_core 0.10.1",
+ "zeroize",
+]
+
+[[package]]
+name = "chacha20poly1305"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb"
+dependencies = [
+ "aead 0.6.1",
+ "chacha20",
+ "cipher",
+ "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -829,6 +885,17 @@ dependencies = [
  "num-traits",
  "serde",
  "windows-link",
+]
+
+[[package]]
+name = "cipher"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
+dependencies = [
+ "block-buffer 0.12.2",
+ "crypto-common 0.2.2",
+ "inout",
 ]
 
 [[package]]
@@ -870,6 +937,12 @@ name = "clap_lex"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
+
+[[package]]
+name = "cmov"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "colorchoice"
@@ -1015,6 +1088,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "crypto-common"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
+name = "ctutils"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
+dependencies = [
+ "cmov",
+]
+
+[[package]]
 name = "curve25519-dalek"
 version = "4.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1151,8 +1242,19 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer 0.10.4",
  "const-oid",
- "crypto-common",
+ "crypto-common 0.1.6",
  "subtle",
+]
+
+[[package]]
+name = "digest"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
+dependencies = [
+ "block-buffer 0.12.2",
+ "crypto-common 0.2.2",
+ "ctutils",
 ]
 
 [[package]]
@@ -1340,7 +1442,7 @@ version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2c470c71d91ecbd179935b24170459e926382eaaa86b590b78814e180d8a8e2"
 dependencies = [
- "blake2",
+ "blake2 0.10.6",
  "file-guard",
  "fs-err",
  "prettyplease",
@@ -1857,6 +1959,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
+name = "hybrid-array"
+version = "0.4.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
+dependencies = [
+ "typenum",
+]
+
+[[package]]
 name = "hyper"
 version = "1.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2122,6 +2233,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "inout"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "integer-sqrt"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2152,9 +2272,9 @@ dependencies = [
 
 [[package]]
 name = "ising-generators"
-version = "0.0.17"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2997d98d61331b741b1e1e19792c093a5b31c106b449b301ac4f2e1175b5144f"
+checksum = "8997dc2be0bec191cdb9a14090860a7721dcf13541c9b6a2d6a3b308058704bb"
 dependencies = [
  "blake3",
  "miniz_oxide 0.9.1",
@@ -2340,8 +2460,10 @@ dependencies = [
  "jsonrpsee-core",
  "jsonrpsee-http-client",
  "jsonrpsee-proc-macros",
+ "jsonrpsee-server",
  "jsonrpsee-types",
  "jsonrpsee-ws-client",
+ "tokio",
  "tracing",
 ]
 
@@ -2382,7 +2504,9 @@ dependencies = [
  "http-body",
  "http-body-util",
  "jsonrpsee-types",
+ "parking_lot",
  "pin-project",
+ "rand 0.8.7",
  "rustc-hash",
  "serde",
  "serde_json",
@@ -2428,6 +2552,33 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "jsonrpsee-server"
+version = "0.24.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c625c78b8d545478370b6e7a2a191b0d921f831a9eef38dc1e7efb57e7a5472f"
+dependencies = [
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jsonrpsee-core",
+ "jsonrpsee-types",
+ "pin-project",
+ "route-recognizer",
+ "serde",
+ "serde_json",
+ "soketto",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tower 0.4.13",
+ "tracing",
 ]
 
 [[package]]
@@ -2592,11 +2743,11 @@ checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 
 [[package]]
 name = "matchers"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8263075bb86c5a1b1427b5ae862e8889656f126e9f77c484496e8b47cf5c5558"
+checksum = "d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9"
 dependencies = [
- "regex-automata 0.1.10",
+ "regex-automata",
 ]
 
 [[package]]
@@ -2693,12 +2844,11 @@ checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
 name = "nu-ansi-term"
-version = "0.46.0"
+version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77a8165726e8236064dbb45459242600304b42a5ea24ee2948e18e023bf7ba84"
+checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "overload",
- "winapi",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2779,12 +2929,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
 
 [[package]]
-name = "overload"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b15813163c1d831bf4a13c3610c05c0d03b39feb07f7e09fa234dac9b15aaf39"
-
-[[package]]
 name = "parity-scale-codec"
 version = "3.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2848,6 +2992,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "password-hash"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aab41826031698d6ffcd9cff78ef56ef998e39dc7e5067cdfebe373842d4723b"
+dependencies = [
+ "phc",
+]
+
+[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2860,7 +3013,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
 dependencies = [
  "digest 0.10.7",
- "password-hash",
+ "password-hash 0.5.0",
 ]
 
 [[package]]
@@ -2877,6 +3030,16 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "phc"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44dc769b75f93afdddd8c7fa12d685292ddeff1e66f7f0f3a234cf1818afe892"
+dependencies = [
+ "base64ct",
+ "ctutils",
+]
 
 [[package]]
 name = "picosimd"
@@ -2958,6 +3121,16 @@ checksum = "d345f00a91917abae726812c5a8683da571412f22ce6a523cfcdfea66f8459a9"
 dependencies = [
  "polkavm-derive-impl",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "poly1305"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
+dependencies = [
+ "cpufeatures 0.3.0",
+ "universal-hash",
 ]
 
 [[package]]
@@ -3110,8 +3283,8 @@ dependencies = [
 
 [[package]]
 name = "quantum-validation"
-version = "0.5.0"
-source = "git+https://github.com/QuipNetwork/quip-validator.git?tag=v0.5.0#d763e2e8ae637170a75ce120441cb6fd3f5ab55c"
+version = "0.5.2"
+source = "git+https://github.com/QuipNetwork/quip-validator.git?tag=v0.5.2#8c454ce6f354c2f38563d1db850d94ec8fd41760"
 dependencies = [
  "blake3",
  "ising-generators 0.0.14",
@@ -3182,17 +3355,19 @@ dependencies = [
 
 [[package]]
 name = "quip-coordinator"
-version = "0.3.10-rc1"
+version = "0.3.10"
 dependencies = [
+ "argon2",
  "async-trait",
  "axum 0.8.9",
- "blake2",
+ "blake2 0.10.6",
  "blake3",
+ "chacha20poly1305",
  "clap",
  "futures",
  "getrandom 0.2.17",
  "hyper-util",
- "ising-generators 0.0.17",
+ "ising-generators 0.0.18",
  "jsonrpsee",
  "libm",
  "parity-scale-codec",
@@ -3227,7 +3402,7 @@ dependencies = [
 [[package]]
 name = "quip-crypto-primitives"
 version = "0.1.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "hkdf",
  "parity-scale-codec",
@@ -3244,7 +3419,7 @@ dependencies = [
 [[package]]
 name = "quip-crypto-primitives-core"
 version = "0.1.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "ed25519-zebra",
  "fips204",
@@ -3262,7 +3437,6 @@ version = "0.3.0"
 dependencies = [
  "clap",
  "hyper-util",
- "prost",
  "quip-proto",
  "quip-protocol",
  "tokio",
@@ -3273,9 +3447,9 @@ dependencies = [
 
 [[package]]
 name = "quip-proto"
-version = "0.0.17"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1654ca26343653f6bd91d76a0af95b0e2893330f9ef02cbab3b1775e131ab72"
+checksum = "a5d8abf84b4a0ac0fbd5faa5ae840061a14df222012f5e9d00e41c4288506de5"
 dependencies = [
  "prost",
  "tonic",
@@ -3283,22 +3457,22 @@ dependencies = [
 
 [[package]]
 name = "quip-protocol"
-version = "0.0.17"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96e039be26873ad65c90fd3b2a407aa8c9d4e2a1c990a50641c56cd764c004e8"
+checksum = "a72c6f005031cb1fd4516fcca651ea7f79c5d4359fa93bdaea92dfee527232ad"
 dependencies = [
- "ising-generators 0.0.17",
+ "ising-generators 0.0.18",
  "quip-proto",
 ]
 
 [[package]]
 name = "quip-solver-conformance"
-version = "0.0.17"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1da9e14efe52ce2716166423e34467fc13efd9062ed39bc74e312e8f5a76cd9f"
+checksum = "e2a19748bfa0d33d5901960603ac7da2481f3065ab30ee0e7ecab2a39eb8443c"
 dependencies = [
  "hyper-util",
- "ising-generators 0.0.17",
+ "ising-generators 0.0.18",
  "prost",
  "quip-proto",
  "quip-protocol",
@@ -3312,16 +3486,16 @@ dependencies = [
 
 [[package]]
 name = "quip-solver-core"
-version = "0.0.17"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "833f3bda3673633f4125299cda881adb89f87bc9dcf8903aa2516ba1236d54e2"
+checksum = "44e996998b18fe44a8f6ffaea7eb09b9a739ff5ac23cec710df8e1ffe34c5549"
 dependencies = [
  "base64 0.22.1",
  "clap",
  "getrandom 0.2.17",
  "half",
  "hyper-util",
- "ising-generators 0.0.17",
+ "ising-generators 0.0.18",
  "prost",
  "quip-proto",
  "quip-protocol",
@@ -3349,8 +3523,8 @@ dependencies = [
 
 [[package]]
 name = "quip-transaction-crypto"
-version = "0.5.0"
-source = "git+https://github.com/QuipNetwork/quip-validator.git?tag=v0.5.0#d763e2e8ae637170a75ce120441cb6fd3f5ab55c"
+version = "0.5.2"
+source = "git+https://github.com/QuipNetwork/quip-validator.git?tag=v0.5.2#8c454ce6f354c2f38563d1db850d94ec8fd41760"
 dependencies = [
  "log",
  "parity-scale-codec",
@@ -3364,10 +3538,10 @@ dependencies = [
 [[package]]
 name = "quip-transaction-crypto-core"
 version = "0.1.0"
-source = "git+https://github.com/QuipNetwork/quip-validator.git?tag=v0.5.0#d763e2e8ae637170a75ce120441cb6fd3f5ab55c"
+source = "git+https://github.com/QuipNetwork/quip-validator.git?tag=v0.5.2#8c454ce6f354c2f38563d1db850d94ec8fd41760"
 dependencies = [
  "bip39",
- "blake2",
+ "blake2 0.10.6",
  "parity-scale-codec",
  "pqhybridsign",
  "substrate-bip39 0.6.1",
@@ -3533,17 +3707,8 @@ checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
 dependencies = [
  "aho-corasick",
  "memchr",
- "regex-automata 0.4.16",
- "regex-syntax 0.8.11",
-]
-
-[[package]]
-name = "regex-automata"
-version = "0.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c230d73fb8d8c1b9c0b3135c5142a8acee3a0558fb8db5cf1cb65f8d7862132"
-dependencies = [
- "regex-syntax 0.6.29",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]
@@ -3554,14 +3719,8 @@ checksum = "8fcfdb36bda0c880c5931cdc7a2bcdc8ba4556847b9d912bca70bc94708711ad"
 dependencies = [
  "aho-corasick",
  "memchr",
- "regex-syntax 0.8.11",
+ "regex-syntax",
 ]
-
-[[package]]
-name = "regex-syntax"
-version = "0.6.29"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f162c6dd7b008981e4d40210aca20b4bd0f9b60ca9271061b07f78537722f2e1"
 
 [[package]]
 name = "regex-syntax"
@@ -3630,6 +3789,12 @@ dependencies = [
  "untrusted",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "route-recognizer"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "afab94fb28594581f62d981211a9a4d53cc8130bbcbbb89a0440d9b8e81a7746"
 
 [[package]]
 name = "rustc-demangle"
@@ -3843,7 +4008,7 @@ version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e9fcb6c2e176e86ec703e22560d99d65a5ee9056ae45a08e13e84ebf796296f"
 dependencies = [
- "aead",
+ "aead 0.5.2",
  "arrayref",
  "arrayvec",
  "curve25519-dalek",
@@ -4190,6 +4355,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures",
+ "http",
  "httparse",
  "log",
  "rand 0.8.7",
@@ -4199,7 +4365,7 @@ dependencies = [
 [[package]]
 name = "sp-application-crypto"
 version = "49.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "parity-scale-codec",
  "scale-info",
@@ -4211,7 +4377,7 @@ dependencies = [
 [[package]]
 name = "sp-arithmetic"
 version = "29.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "docify",
  "integer-sqrt",
@@ -4225,13 +4391,13 @@ dependencies = [
 [[package]]
 name = "sp-core"
 version = "28.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "ark-vrf",
  "array-bytes",
  "bip39",
  "bitflags 1.3.2",
- "blake2",
+ "blake2 0.10.6",
  "bounded-collections",
  "bs58",
  "dyn-clone",
@@ -4272,7 +4438,7 @@ dependencies = [
 [[package]]
 name = "sp-crypto-hashing"
 version = "0.1.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "blake2b_simd",
  "byteorder",
@@ -4285,7 +4451,7 @@ dependencies = [
 [[package]]
 name = "sp-debug-derive"
 version = "14.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "proc-macro-warning",
  "proc-macro2",
@@ -4296,7 +4462,7 @@ dependencies = [
 [[package]]
 name = "sp-externalities"
 version = "0.25.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "environmental",
  "parity-scale-codec",
@@ -4306,7 +4472,7 @@ dependencies = [
 [[package]]
 name = "sp-io"
 version = "49.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "bytes",
  "docify",
@@ -4332,7 +4498,7 @@ dependencies = [
 [[package]]
 name = "sp-keystore"
 version = "0.34.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "parity-scale-codec",
  "parking_lot",
@@ -4343,7 +4509,7 @@ dependencies = [
 [[package]]
 name = "sp-panic-handler"
 version = "13.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "backtrace",
  "regex",
@@ -4352,7 +4518,7 @@ dependencies = [
 [[package]]
 name = "sp-runtime"
 version = "49.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "binary-merkle-tree",
  "bytes",
@@ -4383,7 +4549,7 @@ dependencies = [
 [[package]]
 name = "sp-runtime-interface"
 version = "37.0.1"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "bytes",
  "impl-trait-for-tuples",
@@ -4400,7 +4566,7 @@ dependencies = [
 [[package]]
 name = "sp-runtime-interface-proc-macro"
 version = "17.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "Inflector",
  "expander",
@@ -4413,7 +4579,7 @@ dependencies = [
 [[package]]
 name = "sp-state-machine"
 version = "0.54.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "hash-db",
  "log",
@@ -4433,12 +4599,12 @@ dependencies = [
 [[package]]
 name = "sp-std"
 version = "14.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 
 [[package]]
 name = "sp-storage"
 version = "19.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "impl-serde",
  "parity-scale-codec",
@@ -4450,7 +4616,7 @@ dependencies = [
 [[package]]
 name = "sp-tracing"
 version = "16.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "parity-scale-codec",
  "regex",
@@ -4462,7 +4628,7 @@ dependencies = [
 [[package]]
 name = "sp-trie"
 version = "47.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "ahash",
  "foldhash 0.1.5",
@@ -4487,7 +4653,7 @@ dependencies = [
 [[package]]
 name = "sp-wasm-interface"
 version = "20.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "anyhow",
  "impl-trait-for-tuples",
@@ -4498,7 +4664,7 @@ dependencies = [
 [[package]]
 name = "sp-weights"
 version = "37.0.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "bounded-collections",
  "parity-scale-codec",
@@ -4577,7 +4743,7 @@ dependencies = [
 [[package]]
 name = "substrate-bip39"
 version = "0.4.7"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "hmac",
  "pbkdf2",
@@ -4602,7 +4768,7 @@ dependencies = [
 [[package]]
 name = "substrate-prometheus-endpoint"
 version = "0.17.0"
-source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.0#0340e306204e8275c93a442336e534cde23a653a"
+source = "git+https://github.com/QuipNetwork/polkadot-sdk.git?tag=v0.4.1#916ceb137bc144911e2f6c1c4a2f2edfba5deaab"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -4851,6 +5017,7 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -5120,14 +5287,14 @@ dependencies = [
 
 [[package]]
 name = "tracing-subscriber"
-version = "0.3.19"
+version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8189decb5ac0fa7bc8b96b7cb9b2701d60d48805aca84a238004d665fcc4008"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
 dependencies = [
  "matchers",
  "nu-ansi-term",
  "once_cell",
- "regex",
+ "regex-automata",
  "sharded-slab",
  "smallvec",
  "thread_local",
@@ -5226,6 +5393,16 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+
+[[package]]
+name = "universal-hash"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96"
+dependencies = [
+ "crypto-common 0.2.2",
+ "ctutils",
+]
 
 [[package]]
 name = "untrusted"

@@ -69,6 +69,8 @@ pub async fn serve_one_session_expecting(
             heartbeat_s: 15,
             reconnect_window_s: 60,
             backend_toml: String::new(),
+            beta_range: None,
+            beta_schedule: 0,
         },
     );
     let state = Arc::new(Mutex::new(st));

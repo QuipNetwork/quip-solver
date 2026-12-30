@@ -27,7 +27,7 @@ depends on the solver-contract crates from crates.io.
 | `quip-coordinator` | The `quip-coordinator` binary: chain access, feeder, router, supervisor | `quip-proto`, `quip-protocol`, `ising-generators` |
 | `quip-mock-miner` | Miner test double | `quip-proto`, `quip-protocol` |
 
-Four dependencies come from crates.io at v0.0.17, published from the
+Four dependencies come from crates.io at v0.0.18, published from the
 quip-solver-core repository: `quip-proto` (generated protocol types and gRPC
 service), `quip-protocol` (consensus primitives: `wire`, `session`, `scoring`,
 `chacha8`, `lease`, `diversity`, `target`, `family`), `quip-solver-core` (the
@@ -91,7 +91,7 @@ The `chain` module splits by concern:
 | Folder | Holds |
 |--------|-------|
 | `chain/client/` | `RealChainClient`, the RPC transport, storage reads, extrinsic watch, dry runs |
-| `chain/codec/` | SCALE types, extrinsic assembly, proof encoding |
+| `chain/codec/` | SCALE types, extrinsic assembly, proof encoding, the signer keystore format |
 | `chain/sign/` | Signing, submission, inclusion checks, failure explanation |
 | `chain/registration/` | Miner and solver registration, the node descriptor, funding, account reads |
 | `chain/mining/` | The snapshot, the challenge family, participation, proofs, the transaction pool, mempool orders |
@@ -108,8 +108,8 @@ each one.
 Every chain interaction sits in `crates/quip-coordinator/src/chain/` behind the
 `ChainClient` trait (`chain/mod.rs`). Its core methods are
 `fetch_mining_snapshot` and `submit_proof` for proof-of-work, and
-`ensure_solver_registered`, `fetch_mempool_orders`, and `submit_solution` for
-mempool orders. Two types
+`ensure_solver_registered`, `fetch_open_order_ids`,
+`fetch_mempool_orders_by_id`, and `submit_solution` for mempool orders. Two types
 provide it: `RealChainClient` over Substrate JSON-RPC (`chain/client/mod.rs`)
 and `FakeChain` for tests (`testing/fake_chain.rs`). The JSON-RPC transport is
 `jsonrpsee`, wrapped in `chain/client/jsonrpsee.rs`. The module owns

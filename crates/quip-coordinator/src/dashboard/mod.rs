@@ -46,14 +46,13 @@ pub struct DashboardState {
 /// - everything else → static files under `data_dir`, e.g.
 ///   `GET /<qblock_id>/attempts.jsonl`.
 pub fn router(state: DashboardState) -> Router {
-    let data_dir = state.data_dir.clone();
     Router::new()
         .route("/healthz", get(healthz))
         .route("/qblocks", get(list_qblocks))
         .route("/api/v1/status", get(api_status))
         .route("/api/v1/stats", get(api_stats))
         .route("/api/v1/mining/attempts", get(api_mining_attempts))
-        .fallback_service(ServeDir::new(&data_dir))
+        .fallback_service(ServeDir::new(&state.data_dir))
         .with_state(state)
 }
 
@@ -417,26 +416,24 @@ mod tests {
     /// Write a trail of `n` rows whose `ts_ms` increases with position, so the
     /// newest rows are unambiguous. Every 1,000th row is submitted.
     fn write_long_trail(tmp: &Path, solution_number: u64, n: u64) {
+        use std::fmt::Write as _;
         let dir = tmp.join(solution_number.to_string());
         std::fs::create_dir_all(&dir).unwrap();
-        let mut body = String::new();
+        let mut body = String::with_capacity(usize::try_from(n).unwrap_or(0) * 220);
         for i in 0..n {
-            let mut rec: Value =
-                serde_json::from_str(&attempt_line("cpu-0", -14_000, 200, 3, true, false, 7))
-                    .unwrap();
-            let map = rec.as_object_mut().unwrap();
-            let _ = map.insert("ts_ms".into(), json!(1_700_000_000_000_u64 + i));
+            let ts_ms = 1_700_000_000_000_u64 + i;
             // One deeper energy in the middle, to prove the totals fold reads
             // the whole trail and not just the returned tail.
-            if i == n / 2 {
-                let _ = map.insert("best_energy_milli".into(), json!(-99_000));
-            }
-            if i % 1_000 == 999 {
-                let _ = map.insert("submitted".into(), json!(true));
-                let _ = map.insert("n_valid".into(), json!(41));
-            }
-            body.push_str(&rec.to_string());
-            body.push('\n');
+            let best_energy_milli = if i == n / 2 { -99_000 } else { -14_000 };
+            let (submitted, n_valid) = if i % 1_000 == 999 {
+                (true, 41)
+            } else {
+                (false, 3)
+            };
+            let _ = writeln!(
+                body,
+                r#"{{"ts_ms":{ts_ms},"qblock_id":42,"generation":1,"miner_id":"cpu-0","job_id":"ab","is_pow":true,"order_id":"","best_energy_milli":{best_energy_milli},"diversity_milli":200,"n_valid":{n_valid},"accepted":true,"submitted":{submitted},"device_access_time_us":7}}"#
+            );
         }
         std::fs::write(dir.join("attempts.jsonl"), body).unwrap();
     }
@@ -927,9 +924,9 @@ mod tests {
         assert_eq!(at(&v, "/data/submission/outcome"), &json!("submitted"));
         assert_eq!(at(&v, "/data/submission/num_valid"), &json!(6));
         let attempts = at(&v, "/data/attempts").as_array().unwrap();
-        assert_eq!(attempts.len(), 2);
-        let a0 = attempts.first().unwrap();
-        let a1 = attempts.get(1).unwrap();
+        let [a0, a1] = attempts.as_slice() else {
+            panic!("expected 2 attempts, got {}", attempts.len());
+        };
         assert_eq!(at(a0, "/iter"), &json!(1));
         assert_eq!(at(a0, "/result_kind"), &json!("stored"));
         assert_eq!(at(a1, "/iter"), &json!(2));

@@ -4,10 +4,9 @@ version = "0.3.0"
 edition = "2021"
 
 [dependencies]
-quip-proto = "0.0.17"
-quip-protocol = "0.0.17"
+quip-proto = "0.0.18"
+quip-protocol = "0.0.18"
 tonic = { workspace = true }
-prost = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { version = "0.1", features = ["net"] }
 tower = "0.5"

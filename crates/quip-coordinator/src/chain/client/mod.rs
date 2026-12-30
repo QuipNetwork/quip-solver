@@ -16,7 +16,7 @@ use crate::chain::client::jsonrpsee::JsonrpseeTransport;
 use crate::chain::client::transport::RpcTransport;
 use crate::chain::codec::extrinsic::RuntimeTxContext;
 use crate::chain::codec::scale_types::{NodeDescriptorV2Input, TopologyMetaScale};
-use crate::chain::sign::submit::{DescriptorOutcome, ParticipationOutcome, RegistrationOutcome};
+use crate::chain::sign::classify::{DescriptorOutcome, ParticipationOutcome, RegistrationOutcome};
 use crate::chain::{ChainClient, ChainError};
 use crate::types::calibration::ReferenceWinner;
 use crate::types::miner::{MinerInfo, MinerKind, SolverType};
@@ -59,9 +59,10 @@ pub struct RealChainClient {
     /// supply a browser transport in place of the native one.
     pub(in crate::chain) transport: Arc<dyn RpcTransport>,
     /// Whether the last RPC round-trip reached the validator. `None` before the
-    /// first call. Every RPC builds a fresh client (see `rpc_http` / `rpc_ws`),
-    /// so a per-call "connected" line would run to thousands an hour; this
-    /// tracks reachability so only the *transitions* are reported.
+    /// first call. The transport reconnects on its own after a dropped socket
+    /// (see `JsonrpseeTransport`) and RPCs run thousands an hour, so a
+    /// per-call "connected" line would flood the log; this tracks
+    /// reachability so only the *transitions* are reported.
     pub(in crate::chain) reachable: Mutex<Option<bool>>,
     /// Kind declared on `participate`. Derived from the miners this process starts.
     pub(in crate::chain) participate_kind: MinerKind,
@@ -84,7 +85,7 @@ impl RealChainClient {
             last_spin_spec: Mutex::new(None),
             topology: Mutex::new(None),
             tx_context: Mutex::new(None),
-            transport: Arc::new(JsonrpseeTransport),
+            transport: Arc::new(JsonrpseeTransport::default()),
             reachable: Mutex::new(None),
             participate_kind,
             registered_solver: Mutex::new(None),
@@ -181,10 +182,19 @@ impl ChainClient for RealChainClient {
         self.read_pending_proofs().await
     }
 
-    async fn fetch_mempool_orders(
+    async fn fetch_open_order_ids(&self) -> Result<Vec<u64>, ChainError> {
+        self.read_open_order_ids().await
+    }
+
+    async fn fetch_mempool_orders_by_id(
         &self,
+        ids: &[u64],
         miner_account: [u8; 32],
-    ) -> Result<Vec<JobOrder>, ChainError> {
-        self.read_mempool_orders(miner_account).await
+    ) -> Result<Vec<(u64, Option<JobOrder>)>, ChainError> {
+        self.read_mempool_orders_by_id(ids, miner_account).await
+    }
+
+    async fn fetch_solver_accounts(&self) -> Result<Vec<[u8; 32]>, ChainError> {
+        self.read_solver_accounts().await
     }
 }

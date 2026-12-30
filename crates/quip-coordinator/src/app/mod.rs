@@ -84,11 +84,11 @@ const LIVENESS_PING_INTERVAL: Duration = Duration::from_secs(15);
 /// as a refused connection from whatever proxies the port, which points the
 /// operator at the proxy instead of at the config that disabled the server.
 async fn spawn_dashboard(
-    params: &RuntimeParams,
+    dashboard: Option<(String, std::path::PathBuf)>,
     state: &Arc<Mutex<CoordinatorState>>,
     metrics: &Arc<crate::observe::metrics::CoordinatorMetrics>,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    let Some((listen, data_dir)) = params.dashboard.clone() else {
+    let Some((listen, data_dir)) = dashboard else {
         // Reached both when the config carries no [dashboard] section and when
         // it carries an unusable one; `parse_dashboard` warns about the latter
         // and names the missing key.
@@ -159,10 +159,10 @@ where
             .map(|e| (e.miner_id.clone(), e.backend.clone()))
             .collect::<Vec<_>>(),
     ));
-    metrics.set_identity(params.identity.clone());
+    metrics.set_identity(params.identity);
     state.lock().await.metrics = Arc::clone(&metrics);
 
-    let dashboard_server = spawn_dashboard(&params, &state, &metrics).await;
+    let dashboard_server = spawn_dashboard(params.dashboard, &state, &metrics).await;
 
     let svc = CoordinatorService {
         state: Arc::clone(&state),
@@ -211,9 +211,8 @@ where
     let liveness = tokio::spawn(crate::miner::liveness::liveness_loop(
         Arc::clone(&state),
         LIVENESS_PING_INTERVAL,
-        stop_rx.clone(),
+        stop_rx,
     ));
-    drop(stop_rx);
 
     // Run until asked to stop.
     shutdown.await;

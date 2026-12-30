@@ -712,9 +712,8 @@ fn encode_propose_job_call(spec_id: &[u8; 32], ising: &IsingParams, reward: u128
 }
 
 /// End-to-end: propose a fresh job order against the genesis default Ising spec,
-/// then confirm the coordinator's `fetch_mempool_orders` discovers its
-/// `order_id` from the head-block `JobProposed` event, storage-reads
-/// `JobOrders(oid)`, and builds a `JobOrder`. Self-seeding — needs only the
+/// then confirm the coordinator lists `OpenOrders` and storage-reads
+/// `JobOrders(oid)` to build a `JobOrder`. Self-seeding — needs only the
 /// genesis default spec, so it runs on a fresh devnet with an empty mempool.
 #[tokio::test]
 #[ignore = "requires a live devnet; set QUIP_DEVNET=ws://host:port"]
@@ -779,21 +778,27 @@ async fn devnet_mempool_job_proposed_end_to_end() {
         tx.as_str().unwrap_or("?")
     );
 
-    // Poll the coordinator's real read path: fetch_mempool_orders discovers
-    // order ids from JobProposed events at head, then storage-reads each. The
-    // event is only visible while the inclusion block is head (~6s), so poll
-    // fast enough to land inside that window.
+    // Poll the coordinator's real read path: list OpenOrders, then read
+    // JobOrders by id. An order stays open across later blocks, so the poll
+    // does not depend on the inclusion block remaining head.
     let want_id_le = expected_oid.to_le_bytes().to_vec();
     let mut found: Option<JobOrder> = None;
     for _ in 0..60 {
-        match client.fetch_mempool_orders(alice_bytes).await {
-            Ok(orders) => {
-                if let Some(o) = orders.into_iter().find(|o| o.order_id == want_id_le) {
-                    found = Some(o);
-                    break;
+        match client.fetch_open_order_ids().await {
+            Ok(ids) => match client.fetch_mempool_orders_by_id(&ids, alice_bytes).await {
+                Ok(orders) => {
+                    if let Some(order) = orders
+                        .into_iter()
+                        .filter_map(|(_, order)| order)
+                        .find(|order| order.order_id == want_id_le)
+                    {
+                        found = Some(order);
+                        break;
+                    }
                 }
-            }
-            Err(e) => eprintln!("  fetch_mempool_orders err (retrying): {e}"),
+                Err(e) => eprintln!("  fetch_mempool_orders_by_id err (retrying): {e}"),
+            },
+            Err(e) => eprintln!("  fetch_open_order_ids err (retrying): {e}"),
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -807,7 +812,7 @@ async fn devnet_mempool_job_proposed_end_to_end() {
     );
 
     let order = found.unwrap_or_else(|| {
-        panic!("fetch_mempool_orders never surfaced order #{expected_oid} at head within timeout")
+        panic!("open-order read never surfaced order #{expected_oid} at head within timeout")
     });
 
     // The built Job must match the proposed Ising end-to-end.
@@ -817,7 +822,7 @@ async fn devnet_mempool_job_proposed_end_to_end() {
     assert_eq!(order.h_milli, ising.h_values, "h_values mismatch");
     assert_eq!(order.j_milli, ising.j_values, "j_values mismatch");
     println!(
-        "M3 PASS: propose_job(order_id={expected_oid}) -> JobProposed discovered at head; \
+        "M3 PASS: propose_job(order_id={expected_oid}) -> open order listed at head; \
          JobOrders storage decoded + Job built (nodes={} edges={})",
         order.nodes.len(),
         order.edges.len()

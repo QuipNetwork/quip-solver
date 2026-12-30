@@ -116,3 +116,32 @@ impl From<MinerKind> for SolverType {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{MinerKind, SolverType};
+
+    #[test]
+    fn from_backend_maps_section_names() {
+        assert_eq!(MinerKind::from_backend("cuda"), MinerKind::Gpu);
+        assert_eq!(MinerKind::from_backend("metal"), MinerKind::Metal);
+        assert_eq!(MinerKind::from_backend("dwave"), MinerKind::QpuDwave);
+        assert_eq!(MinerKind::from_backend("cpu"), MinerKind::Cpu);
+        assert_eq!(MinerKind::from_backend("other"), MinerKind::Cpu);
+    }
+
+    #[test]
+    fn solver_type_keeps_each_kind_except_metal() {
+        assert_eq!(SolverType::from(MinerKind::Cpu), SolverType::Cpu);
+        assert_eq!(SolverType::from(MinerKind::Gpu), SolverType::Gpu);
+        assert_eq!(SolverType::from(MinerKind::Metal), SolverType::Gpu);
+        assert_eq!(SolverType::from(MinerKind::QpuDwave), SolverType::QpuDwave);
+        assert_eq!(SolverType::from(MinerKind::QpuIbm), SolverType::QpuIbm);
+        assert_eq!(SolverType::from(MinerKind::QpuIonq), SolverType::QpuIonq);
+        assert_eq!(
+            SolverType::from(MinerKind::QpuPasqal),
+            SolverType::QpuPasqal
+        );
+        assert_eq!(SolverType::from(MinerKind::Asic), SolverType::Asic);
+    }
+}

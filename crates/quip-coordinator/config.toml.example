@@ -13,6 +13,7 @@ validators = ["ws://127.0.0.1:9944"]
 # The signing key: a keystore path (`quip-coordinator keygen --out PATH`), a
 # 32-byte hex seed, or a BIP39 mnemonic. Public dev keys such as //Alice are
 # refused, because any other node can sign as the same account.
+# To encrypt the keystore, see "Signer keystore" in docs/COORDINATOR.md.
 signer_key = "./keystore.json"
 # Host a peer uses to reach this node from outside the host. Required.
 # An empty string is not a host.
@@ -42,6 +43,12 @@ enabled = true        # false sends no Calibrate
 qblocks = 40          # newest winners to send, 1 to 1000
 kinds = []            # winner hardware: "cpu", "gpu", "qpu"; empty takes all
 deadline_s = 1800     # seconds a solver has to calibrate; above 0
+
+# [mempool]
+# Stage open QuantumComputeMempool orders on capable miners. Set false to
+# mine qblocks only. The coordinator then skips solver registration and
+# reads no orders. Default: true.
+# enabled = true
 
 # CPU miner. Default binary: quip-cpu-sa. Use the chromatic Gibbs variant:
 [cpu]
