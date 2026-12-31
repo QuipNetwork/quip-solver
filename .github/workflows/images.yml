@@ -18,8 +18,21 @@ defaults:
     shell: bash
 
 jobs:
+  # Blocks a stable release tag when a dependency is a prerelease or less than
+  # seven days old. On any other run it only reports. Every job that publishes
+  # waits for it.
+  dependency-gate:
+    permissions:
+      contents: read
+      packages: read
+      actions: write
+    uses: QuipNetwork/ci-templates/.github/workflows/dependency-gate.yml@a62b9d92abd5054073efccd1a169fbf834ea0070 # ci migration
+    with:
+      image_tag: v1.2.0
+
   quip-solver:
     name: quip-solver ${{ matrix.arch }}
+    needs: [dependency-gate]
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
@@ -115,6 +128,7 @@ jobs:
 
   quip-solver-cuda:
     name: quip-solver-cuda
+    needs: [dependency-gate]
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
