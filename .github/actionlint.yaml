@@ -5,4 +5,4 @@ self-hosted-runner:
     - docker
     - cuda
     - macOS
-    - firecracker-large
+    - 8cpu16gib
