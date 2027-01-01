@@ -5,6 +5,7 @@ use crate::types::problem::milli_problem;
 
 use crate::app::local_env::JobSource;
 use crate::coordinator::producer::build_ising_job_from_nonce;
+use crate::types::hex::hex_decode;
 use crate::types::snapshot::MiningSnapshot;
 use quip_proto::v1::{ising_problem, EdgeList, Job, JobKind, Provenance};
 use serde::Deserialize;
@@ -69,7 +70,7 @@ impl std::fmt::Display for ListSourceError {
 impl std::error::Error for ListSourceError {}
 
 fn decode_nonce_hex(hex: &str) -> Result<[u8; 32], String> {
-    let bytes = hex_to_bytes(hex)?;
+    let bytes = hex_decode(hex.trim())?;
     if bytes.len() != 32 {
         return Err(format!(
             "nonce must decode to 32 bytes, got {}",
@@ -79,17 +80,6 @@ fn decode_nonce_hex(hex: &str) -> Result<[u8; 32], String> {
     let mut out = [0u8; 32];
     out.copy_from_slice(&bytes);
     Ok(out)
-}
-
-fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, String> {
-    let hex = hex.trim();
-    if !hex.len().is_multiple_of(2) {
-        return Err("odd-length hex string".into());
-    }
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|e| e.to_string()))
-        .collect()
 }
 
 fn build_explicit_job(entry: &ListEntryJson, generation: u64, deadline_ms: u64) -> Job {
@@ -286,5 +276,56 @@ mod tests {
         let text = "{\"h_milli\":[1]}\n\n{\"h_milli\":[2]}\n";
         let mut src = ListSource::parse(text, None, 9_999_999).unwrap();
         assert_eq!(drain_all(&mut src).len(), 2);
+    }
+
+    #[test]
+    fn decode_nonce_hex_accepts_valid_trimmed_and_0x_prefixed_nonces() {
+        let bare = "ab".repeat(32);
+        assert_eq!(decode_nonce_hex(&bare), Ok([0xabu8; 32]));
+        assert_eq!(decode_nonce_hex(&format!("  {bare}\n")), Ok([0xabu8; 32]));
+        assert_eq!(decode_nonce_hex(&format!("0x{bare}")), Ok([0xabu8; 32]));
+        assert_eq!(
+            decode_nonce_hex(&format!("  0x{}  ", "AB".repeat(32))),
+            Ok([0xabu8; 32])
+        );
+    }
+
+    #[test]
+    fn decode_nonce_hex_rejects_multibyte_utf8_without_panicking() {
+        let utf8_64_bytes = format!("{}0000", "€".repeat(20));
+        assert_eq!(utf8_64_bytes.len(), 64);
+
+        for (label, input) in [
+            ("short even-byte UTF-8", "00€0"),
+            ("two 3-byte UTF-8 chars", "€€"),
+            ("64-byte UTF-8", utf8_64_bytes.as_str()),
+        ] {
+            assert!(decode_nonce_hex(input).is_err(), "{label}");
+        }
+
+        let snap = snapshot();
+        let text = format!(r#"{{"nonce":"{utf8_64_bytes}"}}"#);
+        let err = ListSource::parse(&text, Some(&snap), 9_999_999).unwrap_err();
+        assert!(matches!(err, ListSourceError::Parse { line: 1, .. }));
+    }
+
+    #[test]
+    fn decode_nonce_hex_rejects_malformed_ascii_inputs() {
+        let odd_len = "1".repeat(63);
+        let too_short = "11".repeat(31);
+        let too_long = "11".repeat(33);
+        let non_hex = "zz".repeat(32);
+
+        for (label, input) in [
+            ("empty", ""),
+            ("bare 0x prefix", "0x"),
+            ("odd length", odd_len.as_str()),
+            ("too short", too_short.as_str()),
+            ("too long", too_long.as_str()),
+            ("invalid ASCII hex", non_hex.as_str()),
+            ("short non-hex ASCII", "0g"),
+        ] {
+            assert!(decode_nonce_hex(input).is_err(), "{label}");
+        }
     }
 }
